@@ -53,8 +53,11 @@ import { changeLang, currentLang, type AppLang } from '../i18n'
 import type { AutoCommitSettings, BookInfo, BookKind, RepoSummary } from '../types'
 import {
   DEFAULT_AUTO_COMMIT_SETTINGS,
+  clearGitHttpsCredential,
+  getGitHttpsCredential,
   readLogs,
   scanLibraryProblems,
+  setGitHttpsCredential,
   type LogEntry,
 } from '../utils/commands'
 import { formatBookDate } from '../utils/date'
@@ -373,6 +376,9 @@ export default function BookShelf({ onOpenBook, onToggleTheme, mode, updater }: 
   const [globalGitName, setGlobalGitName] = useState('')
   const [globalGitEmail, setGlobalGitEmail] = useState('')
   const [globalProxy, setGlobalProxy] = useState('')
+  const [httpsUsername, setHttpsUsername] = useState('x-access-token')
+  const [httpsToken, setHttpsToken] = useState('')
+  const [httpsHasToken, setHttpsHasToken] = useState(false)
   const [autoCommit, setAutoCommit] = useState<AutoCommitSettings>(
     DEFAULT_AUTO_COMMIT_SETTINGS,
   )
@@ -525,6 +531,10 @@ export default function BookShelf({ onOpenBook, onToggleTheme, mode, updater }: 
                 setGlobalGitEmail(s.email)
                 setGlobalProxy(s.proxy)
                 setAutoCommit(s.autoCommit)
+                const credential = await getGitHttpsCredential()
+                setHttpsUsername(credential.username)
+                setHttpsHasToken(credential.has_token)
+                setHttpsToken('')
               } catch (e) {
                 console.error('Failed to load settings:', e)
               }
@@ -752,6 +762,56 @@ export default function BookShelf({ onOpenBook, onToggleTheme, mode, updater }: 
 
           <Divider sx={{ my: 2 }} />
 
+          <Typography variant="subtitle2" gutterBottom>{t('settings.httpsAuth')}</Typography>
+          <Box display="flex" gap={1} mb={1}>
+            <TextField
+              size="small"
+              label={t('settings.httpsUsername')}
+              placeholder={t('settings.httpsUsernamePlaceholder')}
+              value={httpsUsername}
+              onChange={e => setHttpsUsername(e.target.value)}
+              sx={{ width: 200 }}
+            />
+            <TextField
+              size="small"
+              type="password"
+              autoComplete="off"
+              label={t('settings.httpsToken')}
+              placeholder={
+                httpsHasToken
+                  ? t('settings.httpsTokenSavedPlaceholder')
+                  : t('settings.httpsTokenPlaceholder')
+              }
+              value={httpsToken}
+              onChange={e => setHttpsToken(e.target.value)}
+              sx={{ flex: 1 }}
+            />
+          </Box>
+          <Box display="flex" alignItems="center" justifyContent="space-between" gap={1}>
+            <Typography variant="caption" color="text.secondary">
+              {t('settings.httpsTokenHelper')}
+            </Typography>
+            {httpsHasToken && (
+              <Button
+                size="small"
+                color="inherit"
+                onClick={async () => {
+                  try {
+                    await clearGitHttpsCredential()
+                    setHttpsHasToken(false)
+                    setHttpsToken('')
+                  } catch (e) {
+                    console.error('Failed to clear HTTPS token:', e)
+                  }
+                }}
+              >
+                {t('settings.clearHttpsToken')}
+              </Button>
+            )}
+          </Box>
+
+          <Divider sx={{ my: 2 }} />
+
           <Typography variant="subtitle2" gutterBottom>
             {t('settings.autoCommit')}
           </Typography>
@@ -975,6 +1035,12 @@ export default function BookShelf({ onOpenBook, onToggleTheme, mode, updater }: 
             variant="contained"
             onClick={async () => {
               try {
+                if (httpsToken.trim() || httpsHasToken) {
+                  await setGitHttpsCredential(
+                    httpsUsername.trim() || 'x-access-token',
+                    httpsToken.trim() || undefined,
+                  )
+                }
                 await setGlobalSettings(globalGitName, globalGitEmail, globalProxy, autoCommit)
                 setSettingsOpen(false)
               } catch (e) {

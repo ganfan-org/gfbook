@@ -713,6 +713,31 @@ pub fn git_remote_set_url(book_path: &str, url: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+/// HTTPS 远程使用的用户名 / Token。
+///
+/// 启动时从应用配置加载，之后由设置命令更新；SSH 远程不使用。
+#[derive(Clone, Debug)]
+pub struct HttpsCredential {
+    pub username: String,
+    pub token: String,
+}
+
+static HTTPS_CREDENTIAL: std::sync::RwLock<Option<HttpsCredential>> = std::sync::RwLock::new(None);
+
+pub fn set_https_credential(credential: Option<HttpsCredential>) {
+    let mut guard = HTTPS_CREDENTIAL
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = credential;
+}
+
+fn https_credential() -> Option<HttpsCredential> {
+    HTTPS_CREDENTIAL
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
 /// SSH 凭据回调。
 ///
 /// 注意：`Cred::ssh_key_from_agent` 在 agent 没有可用身份时仍会返回 `Ok`，
@@ -724,6 +749,20 @@ fn default_callbacks() -> RemoteCallbacks<'static> {
     let attempts = std::cell::Cell::new(0usize);
 
     callbacks.credentials(move |_url, username_from_url, allowed_types| {
+        if allowed_types.contains(git2::CredentialType::USER_PASS_PLAINTEXT) {
+            if let Some(credential) = https_credential() {
+                return Cred::userpass_plaintext(&credential.username, &credential.token);
+            }
+            return Err(git2::Error::from_str(
+                "HTTPS token is not configured. Add it in Settings.",
+            ));
+        }
+        if allowed_types.contains(git2::CredentialType::USERNAME) {
+            if let Some(credential) = https_credential() {
+                return Cred::username(&credential.username);
+            }
+        }
+
         let user = username_from_url.unwrap_or("git");
         let key_paths: Vec<std::path::PathBuf> = ["id_ed25519", "id_rsa", "id_ecdsa"]
             .iter()
@@ -743,11 +782,6 @@ fn default_callbacks() -> RemoteCallbacks<'static> {
                 return Cred::ssh_key(user, None, path, None);
             }
             return Cred::ssh_key_from_agent(user);
-        }
-        if allowed_types.contains(git2::CredentialType::USER_PASS_PLAINTEXT) {
-            return Err(git2::Error::from_str(
-                "Need username/password. Use HTTPS URL with token.",
-            ));
         }
         Err(git2::Error::from_str("No auth method available for this URL"))
     });

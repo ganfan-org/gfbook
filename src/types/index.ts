@@ -153,6 +153,12 @@ export interface AutoCommitSettings {
   amend_unpushed: boolean;
 }
 
+/** HTTPS 远程认证状态；token 本身不会回传到前端 */
+export interface GitHttpsCredentialInfo {
+  username: string;
+  has_token: boolean;
+}
+
 /** 后端启动时返回的版本信息 */
 export interface BackendInfo {
   version: string;

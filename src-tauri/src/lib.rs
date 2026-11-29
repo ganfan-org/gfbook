@@ -17,6 +17,10 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .setup(|app| {
+            repo::set_https_credential(commands::load_https_credential(app.handle()));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             list_books,
             new_book,
@@ -71,6 +75,9 @@ pub fn run() {
             set_proxy_setting,
             get_auto_commit_settings,
             set_auto_commit_settings,
+            get_git_https_credential,
+            set_git_https_credential,
+            clear_git_https_credential,
             git_list_conflicted,
             attempt_merge,
             resolve_conflict,

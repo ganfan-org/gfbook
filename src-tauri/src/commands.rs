@@ -18,12 +18,100 @@ use crate::models::{
 };
 
 /// 前端要求的后端契约版本。新增或变更命令时递增。
-pub const BACKEND_API_LEVEL: u32 = 8;
+pub const BACKEND_API_LEVEL: u32 = 9;
 use crate::repo;
 
 const CONFIG_FILE: &str = "gfbook-config.json";
 /// 全局自动提交规则在配置文件中的键名。
 const AUTO_COMMIT_CONFIG_KEY: &str = "auto_commit";
+/// HTTPS 远程认证信息在配置文件中的键名。
+const HTTPS_CONFIG_KEY: &str = "git_https";
+/// Keychain 中的服务名与账号名。
+const HTTPS_KEYCHAIN_SERVICE: &str = "org.ganfan.app.gfbook";
+const HTTPS_KEYCHAIN_ACCOUNT: &str = "git_https_token";
+
+/// 返回给前端的 HTTPS 凭据状态；不回传 token 本身。
+#[derive(serde::Serialize)]
+pub struct GitHttpsCredentialInfo {
+    pub username: String,
+    pub has_token: bool,
+}
+
+/// 从配置读取用户名和旧版明文 token（用于迁移到 Keychain）。
+fn https_credential_from_config(config: &serde_json::Value) -> (String, String) {
+    let section = config.get(HTTPS_CONFIG_KEY);
+    let username = section
+        .and_then(|value| value.get("username"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let token = section
+        .and_then(|value| value.get("token"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    (username, token)
+}
+
+fn keychain_entry() -> Result<keyring::Entry, String> {
+    keyring::Entry::new(HTTPS_KEYCHAIN_SERVICE, HTTPS_KEYCHAIN_ACCOUNT)
+        .map_err(|e| format!("Failed to open Keychain entry: {}", e))
+}
+
+fn keychain_get_token() -> Result<Option<String>, String> {
+    match keychain_entry()?.get_password() {
+        Ok(token) if !token.is_empty() => Ok(Some(token)),
+        Ok(_) => Ok(None),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(format!("Failed to read token from Keychain: {}", e)),
+    }
+}
+
+fn keychain_set_token(token: &str) -> Result<(), String> {
+    keychain_entry()?
+        .set_password(token)
+        .map_err(|e| format!("Failed to save token to Keychain: {}", e))
+}
+
+fn keychain_delete_token() -> Result<(), String> {
+    match keychain_entry()?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(format!("Failed to delete token from Keychain: {}", e)),
+    }
+}
+
+/// 启动时把 HTTPS 凭据载入进程内缓存，供 libgit2 回调使用。
+/// 旧版本存在配置文件里的明文 token 会在这里迁移到 Keychain。
+pub(crate) fn load_https_credential(app_handle: &tauri::AppHandle) -> Option<repo::HttpsCredential> {
+    let mut config = load_config(app_handle).ok()?;
+    let (username, legacy_token) = https_credential_from_config(&config);
+
+    let token = match keychain_get_token() {
+        Ok(Some(token)) => Some(token),
+        Ok(None) if !legacy_token.is_empty() => {
+            // 迁移旧配置：写入 Keychain 后从 JSON 中移除明文 token
+            if keychain_set_token(&legacy_token).is_ok() {
+                if let Some(section) = config.get_mut(HTTPS_CONFIG_KEY).and_then(|value| value.as_object_mut()) {
+                    section.remove("token");
+                    let _ = save_config(app_handle, &config);
+                }
+            }
+            Some(legacy_token)
+        }
+        _ => None,
+    }?;
+
+    Some(repo::HttpsCredential {
+        username: if username.is_empty() {
+            "x-access-token".to_string()
+        } else {
+            username
+        },
+        token,
+    })
+}
 
 fn load_auto_commit_settings(app_handle: &tauri::AppHandle) -> AutoCommitSettings {
     let config = load_config(app_handle).unwrap_or_default();
@@ -60,6 +148,12 @@ fn save_config(app_handle: &tauri::AppHandle, config: &serde_json::Value) -> Res
     }
     let content = serde_json::to_string_pretty(config).map_err(|e| format!("Failed to serialize config: {}", e))?;
     fs::write(&config_path, &content).map_err(|e| format!("Failed to write config: {}", e))?;
+    // 配置里可能含 HTTPS token，限制为仅当前用户可读写
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&config_path, fs::Permissions::from_mode(0o600));
+    }
     Ok(())
 }
 
@@ -1991,6 +2085,78 @@ pub fn set_proxy_setting(app_handle: tauri::AppHandle, proxy: String) -> Result<
         &app_handle,
         "set_proxy_setting",
         &format!("proxy set to '{}'", if proxy.is_empty() { "none" } else { &proxy }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_git_https_credential(app_handle: tauri::AppHandle) -> Result<GitHttpsCredentialInfo, String> {
+    let config = load_config(&app_handle).unwrap_or_default();
+    let (username, legacy_token) = https_credential_from_config(&config);
+    let has_keychain_token = keychain_get_token().map(|token| token.is_some()).unwrap_or(false);
+    Ok(GitHttpsCredentialInfo {
+        username: if username.is_empty() {
+            "x-access-token".to_string()
+        } else {
+            username
+        },
+        has_token: has_keychain_token || !legacy_token.is_empty(),
+    })
+}
+
+/// 保存 HTTPS token 到 Keychain。`token` 为空表示保留已有 token，只更新用户名。
+#[tauri::command]
+pub fn set_git_https_credential(
+    app_handle: tauri::AppHandle,
+    username: String,
+    token: Option<String>,
+) -> Result<(), String> {
+    let mut config = load_config(&app_handle)?;
+    let (_, legacy_token) = https_credential_from_config(&config);
+    let username = if username.trim().is_empty() {
+        "x-access-token".to_string()
+    } else {
+        username.trim().to_string()
+    };
+    let token = match token {
+        Some(value) if !value.trim().is_empty() => Some(value.trim().to_string()),
+        _ => match keychain_get_token()? {
+            Some(existing) => Some(existing),
+            None if !legacy_token.is_empty() => Some(legacy_token),
+            None => None,
+        },
+    };
+    let token = token.ok_or_else(|| "Token cannot be empty".to_string())?;
+
+    keychain_set_token(&token)?;
+    // 配置文件只保留用户名，token 不再落盘
+    config[HTTPS_CONFIG_KEY] = serde_json::json!({ "username": username });
+    save_config(&app_handle, &config)?;
+    repo::set_https_credential(Some(repo::HttpsCredential {
+        username: username.clone(),
+        token,
+    }));
+    crate::logger::log_event(
+        &app_handle,
+        "set_git_https_credential",
+        &format!("HTTPS token saved to Keychain for user '{}'", username),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub fn clear_git_https_credential(app_handle: tauri::AppHandle) -> Result<(), String> {
+    keychain_delete_token()?;
+    let mut config = load_config(&app_handle)?;
+    if let Some(map) = config.as_object_mut() {
+        map.remove(HTTPS_CONFIG_KEY);
+    }
+    save_config(&app_handle, &config)?;
+    repo::set_https_credential(None);
+    crate::logger::log_event(
+        &app_handle,
+        "clear_git_https_credential",
+        "HTTPS token removed from Keychain",
     );
     Ok(())
 }

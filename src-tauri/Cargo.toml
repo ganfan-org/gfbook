@@ -42,6 +42,8 @@ git2 = { version = "0.19", features = ["vendored-libgit2", "vendored-openssl"] }
 reqwest = { version = "0.12", features = ["blocking"] }
 url = "2"
 chrono = { version = "0.4", features = ["serde"] }
+# HTTPS token 存 macOS Keychain，避免明文落盘
+keyring = { version = "3", features = ["apple-native"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -12,6 +12,7 @@ import type {
   Chapter,
   CommitInfo,
   FileDiff,
+  GitHttpsCredentialInfo,
   MigrationReport,
   RepoState,
   RepoSummary,
@@ -272,7 +273,7 @@ export function migrateChapterIds(
 }
 
 /** 前端要求的后端契约版本，必须与 src-tauri/src/commands.rs 的 BACKEND_API_LEVEL 一致 */
-export const EXPECTED_BACKEND_API = 8
+export const EXPECTED_BACKEND_API = 9
 
 /** 读取后端版本信息，用于检测前端与旧二进制不匹配 */
 export function getBackendInfo(): Promise<BackendInfo> {
@@ -359,6 +360,22 @@ export function getProxySetting(): Promise<string> {
 
 export function setProxySetting(proxy: string): Promise<void> {
   return invoke('set_proxy_setting', { proxy })
+}
+
+/** HTTPS 远程认证（用于 https:// 地址的 Git 仓库） */
+export function getGitHttpsCredential(): Promise<GitHttpsCredentialInfo> {
+  return invoke('get_git_https_credential')
+}
+
+export function setGitHttpsCredential(
+  username: string,
+  token?: string,
+): Promise<void> {
+  return invoke('set_git_https_credential', { username, token: token ?? null })
+}
+
+export function clearGitHttpsCredential(): Promise<void> {
+  return invoke('clear_git_https_credential')
 }
 
 /** 全局自动提交规则 */
