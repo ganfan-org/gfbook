@@ -1,6 +1,6 @@
 [package]
 name = "gfbook"
-version = "0.2.3"
+version = "0.2.4"
 description = "gfbook - a local knowledge base app"
 authors = ["you"]
 edition = "2021"
