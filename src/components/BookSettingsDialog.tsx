@@ -45,7 +45,7 @@ interface BookSettingsDialogProps {
   // 版本 / 仓库
   repoState: RepoState | null
   repoLoading: boolean
-  onEnableRepo: () => Promise<void>
+  onEnableRepo: (name: string, email: string) => Promise<void>
   commitMessage: string
   setCommitMessage: (s: string) => void
   onCommit: () => Promise<void>
@@ -240,7 +240,7 @@ export default function BookSettingsDialog({
     setEnableError(null)
     setEnableDone(false)
     try {
-      await onEnableRepo()
+      await onEnableRepo(identityName.trim(), identityEmail.trim())
       setEnableDone(true)
     } catch (e) {
       setEnableError(formatInvokeError(e))
@@ -453,13 +453,44 @@ export default function BookSettingsDialog({
                 >
                   {t('bookSettings.noRepoHint')}
                 </Typography>
+                <Typography variant="subtitle2" gutterBottom>
+                  {t('bookSettings.commitIdentity')}
+                </Typography>
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  display="block"
+                  sx={{ mb: 1 }}
+                >
+                  {t('bookSettings.enableRepoIdentityHint')}
+                </Typography>
+                <Box display="flex" gap={1} sx={{ mb: 2 }}>
+                  <TextField
+                    size="small"
+                    fullWidth
+                    label={t('bookSettings.identityName')}
+                    value={identityName}
+                    onChange={e => setIdentityName(e.target.value)}
+                  />
+                  <TextField
+                    size="small"
+                    fullWidth
+                    label={t('bookSettings.identityEmail')}
+                    value={identityEmail}
+                    onChange={e => setIdentityEmail(e.target.value)}
+                  />
+                </Box>
                 <Box
                   sx={{ display: 'flex', alignItems: 'center', gap: 1 }}
                 >
                   <Button
                     variant="contained"
                     size="small"
-                    disabled={enablingRepo}
+                    disabled={
+                      enablingRepo ||
+                      !identityName.trim() ||
+                      !identityEmail.trim()
+                    }
                     onClick={handleEnableRepo}
                   >
                     {enablingRepo

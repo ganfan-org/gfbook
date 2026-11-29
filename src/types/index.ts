@@ -142,6 +142,17 @@ export interface MigrationReport {
   skipped_v7: number;
 }
 
+/** 全局自动提交规则 */
+export interface AutoCommitSettings {
+  enabled: boolean;
+  /** 定时提交间隔（分钟）；0 表示关闭定时 */
+  interval_minutes: number;
+  on_chapter_switch: boolean;
+  on_exit: boolean;
+  /** 未推送的自动提交是否 amend 到上一条 */
+  amend_unpushed: boolean;
+}
+
 /** 后端启动时返回的版本信息 */
 export interface BackendInfo {
   version: string;

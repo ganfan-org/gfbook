@@ -34,6 +34,8 @@ import {
   ToggleButton,
   ToggleButtonGroup,
   Badge,
+  FormControlLabel,
+  Switch,
 } from '@mui/material'
 import { open as dialogOpen } from '@tauri-apps/plugin-dialog'
 import { useState, useMemo, useEffect, useCallback } from 'react'
@@ -48,8 +50,13 @@ import { useBooks } from '../hooks/useBooks'
 import { useRepoSummaries } from '../hooks/useRepoSummaries'
 import type { UpdaterApi } from '../hooks/useUpdater'
 import { changeLang, currentLang, type AppLang } from '../i18n'
-import type { BookInfo, BookKind, RepoSummary } from '../types'
-import { readLogs, scanLibraryProblems, type LogEntry } from '../utils/commands'
+import type { AutoCommitSettings, BookInfo, BookKind, RepoSummary } from '../types'
+import {
+  DEFAULT_AUTO_COMMIT_SETTINGS,
+  readLogs,
+  scanLibraryProblems,
+  type LogEntry,
+} from '../utils/commands'
 import { formatBookDate } from '../utils/date'
 
 // ═══════════════════════════════════════════
@@ -366,6 +373,9 @@ export default function BookShelf({ onOpenBook, onToggleTheme, mode, updater }: 
   const [globalGitName, setGlobalGitName] = useState('')
   const [globalGitEmail, setGlobalGitEmail] = useState('')
   const [globalProxy, setGlobalProxy] = useState('')
+  const [autoCommit, setAutoCommit] = useState<AutoCommitSettings>(
+    DEFAULT_AUTO_COMMIT_SETTINGS,
+  )
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [problemsOpen, setProblemsOpen] = useState(false)
   const [problemTotal, setProblemTotal] = useState(0)
@@ -514,6 +524,7 @@ export default function BookShelf({ onOpenBook, onToggleTheme, mode, updater }: 
                 setGlobalGitName(s.name)
                 setGlobalGitEmail(s.email)
                 setGlobalProxy(s.proxy)
+                setAutoCommit(s.autoCommit)
               } catch (e) {
                 console.error('Failed to load settings:', e)
               }
@@ -741,6 +752,107 @@ export default function BookShelf({ onOpenBook, onToggleTheme, mode, updater }: 
 
           <Divider sx={{ my: 2 }} />
 
+          <Typography variant="subtitle2" gutterBottom>
+            {t('settings.autoCommit')}
+          </Typography>
+          <Box
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 2,
+              flexWrap: 'wrap',
+            }}
+          >
+            <FormControlLabel
+              control={
+                <Switch
+                  size="small"
+                  checked={autoCommit.enabled}
+                  onChange={e =>
+                    setAutoCommit({ ...autoCommit, enabled: e.target.checked })
+                  }
+                />
+              }
+              label={t('settings.autoCommitEnabled')}
+            />
+            <TextField
+              select
+              size="small"
+              label={t('settings.autoCommitInterval')}
+              value={autoCommit.interval_minutes}
+              onChange={e =>
+                setAutoCommit({
+                  ...autoCommit,
+                  interval_minutes: Number(e.target.value),
+                })
+              }
+              disabled={!autoCommit.enabled}
+              sx={{ width: 170 }}
+            >
+              <MenuItem value={0}>{t('settings.autoCommitOff')}</MenuItem>
+              {[5, 10, 30, 60].map(minutes => (
+                <MenuItem key={minutes} value={minutes}>
+                  {t('settings.autoCommitMinutes', { n: minutes })}
+                </MenuItem>
+              ))}
+            </TextField>
+          </Box>
+          <Box sx={{ display: 'flex', flexDirection: 'column', mt: 0.5 }}>
+            <FormControlLabel
+              control={
+                <Switch
+                  size="small"
+                  checked={autoCommit.on_chapter_switch}
+                  onChange={e =>
+                    setAutoCommit({
+                      ...autoCommit,
+                      on_chapter_switch: e.target.checked,
+                    })
+                  }
+                  disabled={!autoCommit.enabled}
+                />
+              }
+              label={t('settings.autoCommitOnSwitch')}
+            />
+            <FormControlLabel
+              control={
+                <Switch
+                  size="small"
+                  checked={autoCommit.on_exit}
+                  onChange={e =>
+                    setAutoCommit({
+                      ...autoCommit,
+                      on_exit: e.target.checked,
+                    })
+                  }
+                  disabled={!autoCommit.enabled}
+                />
+              }
+              label={t('settings.autoCommitOnExit')}
+            />
+            <FormControlLabel
+              control={
+                <Switch
+                  size="small"
+                  checked={autoCommit.amend_unpushed}
+                  onChange={e =>
+                    setAutoCommit({
+                      ...autoCommit,
+                      amend_unpushed: e.target.checked,
+                    })
+                  }
+                  disabled={!autoCommit.enabled}
+                />
+              }
+              label={t('settings.autoCommitAmend')}
+            />
+          </Box>
+          <Typography variant="caption" color="text.secondary">
+            {t('settings.autoCommitHint')}
+          </Typography>
+
+          <Divider sx={{ my: 2 }} />
+
           <Typography variant="subtitle2" gutterBottom>{t('settings.language')}</Typography>
           <ToggleButtonGroup
             size="small"
@@ -863,7 +975,7 @@ export default function BookShelf({ onOpenBook, onToggleTheme, mode, updater }: 
             variant="contained"
             onClick={async () => {
               try {
-                await setGlobalSettings(globalGitName, globalGitEmail, globalProxy)
+                await setGlobalSettings(globalGitName, globalGitEmail, globalProxy, autoCommit)
                 setSettingsOpen(false)
               } catch (e) {
                 console.error('Failed to save settings:', e)

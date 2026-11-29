@@ -13,15 +13,26 @@ use crate::book_fs::{
 };
 use crate::error::AppError;
 use crate::models::{
-    flatten_chapters, ActivityItem, BackendInfo, BookIdentity, BookInfo, BookKind, BookMeta, BookProblems, Chapter,
-    CommitInfo, FileDiff, MigrationReport, RepoState, RepoSummary,
+    flatten_chapters, ActivityItem, AutoCommitSettings, BackendInfo, BookIdentity, BookInfo, BookKind, BookMeta,
+    BookProblems, Chapter, CommitInfo, FileDiff, MigrationReport, RepoState, RepoSummary,
 };
 
 /// 前端要求的后端契约版本。新增或变更命令时递增。
-pub const BACKEND_API_LEVEL: u32 = 4;
+pub const BACKEND_API_LEVEL: u32 = 7;
 use crate::repo;
 
 const CONFIG_FILE: &str = "gfbook-config.json";
+/// 全局自动提交规则在配置文件中的键名。
+const AUTO_COMMIT_CONFIG_KEY: &str = "auto_commit";
+
+fn load_auto_commit_settings(app_handle: &tauri::AppHandle) -> AutoCommitSettings {
+    let config = load_config(app_handle).unwrap_or_default();
+    config
+        .get(AUTO_COMMIT_CONFIG_KEY)
+        .and_then(|value| serde_json::from_value::<AutoCommitSettings>(value.clone()).ok())
+        .unwrap_or_default()
+        .normalized()
+}
 
 fn get_config_path(app_handle: &tauri::AppHandle) -> Result<PathBuf, String> {
     let data_dir = app_handle
@@ -336,16 +347,7 @@ pub fn new_book(
         Ok(())
     })?;
 
-    // Git 初始化不再静默失败：失败时回滚刚创建的空书目录。
-    if let Err(error) = repo::git_init(&path_str) {
-        let _ = fs::remove_dir_all(&book_path);
-        return Err(error.to_string());
-    }
-    if let Err(error) = repo::initial_commit_if_identity(&path_str, &format!("chore: create book '{}'", title)) {
-        let _ = fs::remove_dir_all(&book_path);
-        return Err(error.to_string());
-    }
-
+    // 新建书不自动初始化 Git；版本管理由用户在书籍设置中确认身份后启用。
     // 书已经落盘，登记失败不应让创建整体失败（默认目录会被 list_books 扫描到）
     if let Err(e) = add_to_book_list(&app_handle, &path_str) {
         eprintln!("Warning: failed to add book to config: {}", e);
@@ -441,12 +443,7 @@ pub fn import_book(folder_path: String, app_handle: tauri::AppHandle) -> Result<
         Ok(meta)
     })?;
 
-    // 导入的目录如果没有仓库，直接启用版本管理；失败要向上暴露。
-    if !repo::is_repo(&path_str) {
-        repo::git_init(&path_str)?;
-        repo::initial_commit_if_identity(&path_str, &format!("chore: import book '{}'", meta.title))?;
-    }
-
+    // 导入不自动初始化 Git；已有仓库保持原状，版本管理由用户确认身份后启用。
     add_to_book_list(&app_handle, &path_str)?;
     crate::logger::log_book_event(
         &app_handle,
@@ -1076,15 +1073,7 @@ pub fn import_markdown_dir(
         Ok(())
     })?;
 
-    if let Err(error) = repo::git_init(&path_str) {
-        fs::remove_dir_all(&book_path).ok();
-        return Err(error.to_string());
-    }
-    if let Err(error) = repo::initial_commit_if_identity(&path_str, &format!("chore: import book '{}'", book_title)) {
-        fs::remove_dir_all(&book_path).ok();
-        return Err(error.to_string());
-    }
-
+    // 导入不自动初始化 Git，版本管理由用户在书籍设置中确认身份后启用。
     add_to_book_list(&app_handle, &path_str)?;
     crate::logger::log_book_event(
         &app_handle,
@@ -1403,6 +1392,19 @@ pub fn git_commit(book_path: String, message: String, app_handle: tauri::AppHand
     Ok(())
 }
 
+/// 自动提交：未推送的自动提交会被 amend，避免每次保存都产生新提交。
+#[tauri::command]
+pub fn git_auto_commit(book_path: String, message: String, app_handle: tauri::AppHandle) -> Result<(), String> {
+    let settings = load_auto_commit_settings(&app_handle);
+    if !settings.enabled {
+        return Ok(());
+    }
+    with_book_lock(&book_path, || {
+        repo::git_auto_commit(&book_path, &message, settings.amend_unpushed)
+    })
+    .map_err(String::from)
+}
+
 #[tauri::command]
 pub fn git_log(book_path: String, max_count: Option<u32>) -> Result<Vec<CommitInfo>, String> {
     repo::git_log(&book_path, max_count.unwrap_or(20)).map_err(String::from)
@@ -1533,10 +1535,15 @@ pub fn set_book_identity(
     Ok(())
 }
 
-/// 启用版本管理：初始化 Git 仓库并用当前生效身份创建初始提交，返回最新仓库状态。
+/// 启用版本管理：先校验并写入本书提交身份，再初始化 Git 仓库，不自动创建提交。
 #[tauri::command]
-pub fn enable_version_control(book_path: String, app_handle: tauri::AppHandle) -> Result<RepoState, AppError> {
-    let created = with_book_lock(&book_path, || repo::enable_version_control(&book_path))?;
+pub fn enable_version_control(
+    book_path: String,
+    name: String,
+    email: String,
+    app_handle: tauri::AppHandle,
+) -> Result<RepoState, AppError> {
+    let created = with_book_lock(&book_path, || repo::enable_version_control(&book_path, &name, &email))?;
     if created {
         crate::logger::log_book_event(
             &app_handle,
@@ -1910,6 +1917,38 @@ pub fn set_proxy_setting(app_handle: tauri::AppHandle, proxy: String) -> Result<
 #[tauri::command]
 pub fn git_list_conflicted(book_path: String) -> Result<Vec<String>, String> {
     repo::git_list_conflicted(&book_path).map_err(String::from)
+}
+
+/// 读取全局自动提交规则。
+#[tauri::command]
+pub fn get_auto_commit_settings(app_handle: tauri::AppHandle) -> AutoCommitSettings {
+    load_auto_commit_settings(&app_handle)
+}
+
+/// 保存全局自动提交规则，返回归一化后的结果。
+#[tauri::command]
+pub fn set_auto_commit_settings(
+    settings: AutoCommitSettings,
+    app_handle: tauri::AppHandle,
+) -> Result<AutoCommitSettings, String> {
+    let settings = settings.normalized();
+    let mut config = load_config(&app_handle)?;
+    config[AUTO_COMMIT_CONFIG_KEY] =
+        serde_json::to_value(&settings).map_err(|e| format!("Failed to serialize settings: {}", e))?;
+    save_config(&app_handle, &config)?;
+    crate::logger::log_event(
+        &app_handle,
+        "set_auto_commit_settings",
+        &format!(
+            "auto commit: enabled={}, interval={}m, switch={}, exit={}, amend={}",
+            settings.enabled,
+            settings.interval_minutes,
+            settings.on_chapter_switch,
+            settings.on_exit,
+            settings.amend_unpushed
+        ),
+    );
+    Ok(settings)
 }
 
 #[tauri::command]

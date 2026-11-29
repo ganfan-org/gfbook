@@ -18,33 +18,26 @@ pub fn git_init(book_path: &str) -> Result<(), AppError> {
         .map_err(|e| git_error("Failed to init Git repo", e))
 }
 
-/// 为书籍启用版本管理：初始化仓库并用当前生效身份创建初始提交。
-/// 没有任何可用身份时返回 `E_NO_IDENTITY`，不会留下没有提交的半成品仓库。
-/// 返回 `true` 表示本次新建了仓库或初始提交。
-pub fn enable_version_control(book_path: &str) -> Result<bool, AppError> {
-    let no_identity = || {
-        AppError::new(
+/// 为书籍启用版本管理：先校验并写入本书 Git 身份，再初始化仓库，不自动创建提交。
+/// 身份缺失时直接失败，不会留下仓库。
+/// 返回 `true` 表示本次新建了仓库。
+pub fn enable_version_control(book_path: &str, name: &str, email: &str) -> Result<bool, AppError> {
+    let name = name.trim();
+    let email = email.trim();
+    if name.is_empty() || email.is_empty() {
+        return Err(AppError::new(
             "E_NO_IDENTITY",
             "Set a Git user name and email before enabling version control",
-        )
-    };
-
-    if !is_repo(book_path) {
-        if global_identity().is_none() {
-            return Err(no_identity());
-        }
-        git_init(book_path)?;
-        git_commit(book_path, "chore: enable version control")?;
-        return Ok(true);
+        ));
     }
-
-    let repo = open_repo(book_path)?;
-    let has_commit = repo.head().ok().and_then(|head| head.peel_to_commit().ok()).is_some();
-    if has_commit {
+    if is_repo(book_path) {
         return Ok(false);
     }
-    if !initial_commit_if_identity(book_path, "chore: enable version control")? {
-        return Err(no_identity());
+    git_init(book_path)?;
+    if let Err(error) = set_book_identity(book_path, name, email) {
+        // 只删除刚创建的 .git，避免留下没有身份的半成品仓库
+        let _ = std::fs::remove_dir_all(std::path::Path::new(book_path).join(".git"));
+        return Err(error);
     }
     Ok(true)
 }
@@ -208,8 +201,12 @@ pub fn global_identity() -> Option<(String, String)> {
 }
 
 pub fn get_book_identity(book_path: &str) -> Result<BookIdentity, AppError> {
-    let repo = open_repo(book_path)?;
-    let local = read_identity(&local_identity_config(&repo)?);
+    // 尚未启用版本管理的书没有本地仓库，只读全局身份供启用前确认。
+    let local = match open_repo(book_path) {
+        Ok(repo) => read_identity(&local_identity_config(&repo)?),
+        Err(error) if error.code == "E_NO_REPO" => None,
+        Err(error) => return Err(error),
+    };
     let global = global_identity();
 
     let (effective, source) = if let Some(local) = &local {
@@ -282,6 +279,77 @@ fn add_all(book_path: &str) -> Result<(), AppError> {
 }
 
 pub fn git_commit(book_path: &str, message: &str) -> Result<(), AppError> {
+    commit_index(book_path, message, false)
+}
+
+/// 自动提交：未推送的自动提交可以 amend 到上一条，避免每次保存都产生新提交。
+/// 合并冲突、detached HEAD 或未配置身份时静默跳过，交给手动提交处理。
+pub fn git_auto_commit(book_path: &str, message: &str, amend_unpushed: bool) -> Result<(), AppError> {
+    let repo = open_repo(book_path)?;
+    if repo.head_detached().unwrap_or(false) || repo.state() != git2::RepositoryState::Clean {
+        return Ok(());
+    }
+    let index = repo.index().map_err(|e| git_error("Failed to open index", e))?;
+    if index.has_conflicts() {
+        return Ok(());
+    }
+    match get_signature(&repo) {
+        Ok(_) => {}
+        Err(error) if error.code == "E_NO_IDENTITY" => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    let amend = amend_unpushed && should_amend_auto_commit(&repo)?;
+    commit_index(book_path, message, amend)
+}
+
+/// 自动提交的消息前缀，用于识别可以安全 amend 的提交。
+const AUTO_COMMIT_PREFIX: &str = "auto-save";
+
+/// 只有满足以下条件才 amend：仓库配置了远程、HEAD 是自动提交、且 HEAD 还未推送。
+fn should_amend_auto_commit(repo: &Repository) -> Result<bool, AppError> {
+    if !has_origin_remote(repo) {
+        return Ok(false);
+    }
+    let Some(head) = repo.head().ok().and_then(|head| head.peel_to_commit().ok()) else {
+        return Ok(false);
+    };
+    if !head.message().unwrap_or("").starts_with(AUTO_COMMIT_PREFIX) {
+        return Ok(false);
+    }
+    Ok(!is_commit_pushed(repo, head.id())?)
+}
+
+fn has_origin_remote(repo: &Repository) -> bool {
+    repo.find_remote("origin")
+        .ok()
+        .and_then(|remote| remote.url().map(|url| !url.trim().is_empty()))
+        .unwrap_or(false)
+}
+
+/// HEAD 是否已经包含在某个远程跟踪分支里。
+fn is_commit_pushed(repo: &Repository, head: git2::Oid) -> Result<bool, AppError> {
+    let branches = repo
+        .branches(Some(git2::BranchType::Remote))
+        .map_err(|e| git_error("Failed to list remote branches", e))?;
+    for branch in branches {
+        let (branch, _) = branch.map_err(|e| git_error("Failed to read remote branch", e))?;
+        let Some(target) = branch.get().target() else {
+            continue;
+        };
+        if target == head {
+            return Ok(true);
+        }
+        if repo
+            .graph_descendant_of(target, head)
+            .map_err(|e| git_error("Failed to inspect commit graph", e))?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn commit_index(book_path: &str, message: &str, amend: bool) -> Result<(), AppError> {
     let repo = open_repo(book_path)?;
     add_all(book_path)?;
 
@@ -293,6 +361,27 @@ pub fn git_commit(book_path: &str, message: &str) -> Result<(), AppError> {
         .map_err(|e| git_error("Failed to find tree", e))?;
 
     let parent_commit = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
+
+    if amend {
+        if let Some(parent_commit) = &parent_commit {
+            // amend 时沿用 HEAD 的父提交，并强制移动当前分支引用。
+            // 不能用 repo.commit(Some("HEAD"), ..)，它要求新提交的第一个父提交就是当前 tip。
+            let parents: Vec<git2::Commit> = parent_commit.parents().collect();
+            let parent_refs: Vec<&git2::Commit> = parents.iter().collect();
+            let head_ref = repo
+                .head()
+                .ok()
+                .and_then(|head| head.name().map(|name| name.to_string()))
+                .ok_or_else(|| AppError::new("E_GIT", "Failed to resolve HEAD reference"))?;
+            let oid = repo
+                .commit(None, &signature, &signature, message, &tree, &parent_refs)
+                .map_err(|e| git_error("Failed to amend commit", e))?;
+            repo.reference(&head_ref, oid, true, "amend auto commit")
+                .map_err(|e| git_error("Failed to update HEAD after amend", e))?;
+            return Ok(());
+        }
+    }
+
     match parent_commit {
         Some(parent) => repo.commit(Some("HEAD"), &signature, &signature, message, &tree, &[&parent]),
         None => repo.commit(Some("HEAD"), &signature, &signature, message, &tree, &[]),
@@ -1088,26 +1177,135 @@ mod tests {
     }
 
     #[test]
-    fn enable_version_control_requires_identity_then_creates_initial_commit() {
-        let isolated = IsolatedConfig::new();
+    fn enable_version_control_requires_identity_and_does_not_commit() {
+        let _isolated = IsolatedConfig::new();
         let dir = tempfile::tempdir().unwrap();
         let path = path_str(dir.path());
         write_file(dir.path(), "note.md", "hello\n");
 
-        // 没有身份时明确失败，且不留下没有提交的半成品仓库
-        let error = enable_version_control(&path).unwrap_err();
+        // 身份不完整时拒绝启用，且不会留下仓库
+        let error = enable_version_control(&path, "", "user@example.com").unwrap_err();
         assert_eq!(error.code, "E_NO_IDENTITY");
         assert!(!is_repo(&path));
 
-        isolated.set_global("Global User", "global@example.com");
-        assert!(enable_version_control(&path).unwrap());
-        let log = git_log(&path, 10).unwrap();
-        assert_eq!(log.len(), 1);
-        assert_eq!(log[0].email, "global@example.com");
+        // 确认身份后启用：写入本地身份，但不自动提交
+        assert!(enable_version_control(&path, "Book User", "book@example.com").unwrap());
+        assert!(is_repo(&path));
+        assert!(git_log(&path, 10).unwrap_or_default().is_empty());
+        let identity = get_book_identity(&path).unwrap();
+        assert_eq!(identity.source, "book");
+        assert_eq!(identity.local_name.as_deref(), Some("Book User"));
 
-        // 已经有提交时重复启用是空操作
-        assert!(!enable_version_control(&path).unwrap());
+        // 已经有仓库时重复启用是空操作
+        assert!(!enable_version_control(&path, "Book User", "book@example.com").unwrap());
+    }
+
+    #[test]
+    fn book_identity_falls_back_to_global_without_repo() {
+        let isolated = IsolatedConfig::new();
+        isolated.set_global("Global User", "global@example.com");
+        let dir = tempfile::tempdir().unwrap();
+
+        let identity = get_book_identity(&path_str(dir.path())).unwrap();
+        assert_eq!(identity.source, "global");
+        assert_eq!(identity.effective_name.as_deref(), Some("Global User"));
+        assert!(identity.local_name.is_none());
+    }
+
+    #[test]
+    fn auto_commit_amends_unpushed_auto_commit() {
+        let (_isolated, work, _origin) = setup_repo_with_origin();
+        let path = path_str(work.path());
         assert_eq!(git_log(&path, 10).unwrap().len(), 1);
+
+        write_file(work.path(), "note.md", "first edit\n");
+        git_auto_commit(&path, "auto-save", true).unwrap();
+        assert_eq!(git_log(&path, 10).unwrap().len(), 2);
+
+        // 未推送的自动提交会被下一次自动保存 amend 掉
+        write_file(work.path(), "note.md", "second edit\n");
+        git_auto_commit(&path, "auto-save", true).unwrap();
+        let log = git_log(&path, 10).unwrap();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].message, "auto-save");
+    }
+
+    #[test]
+    fn auto_commit_never_amends_manual_commit() {
+        let (_isolated, work, _origin) = setup_repo_with_origin();
+        let path = path_str(work.path());
+
+        write_file(work.path(), "note.md", "manual edit\n");
+        git_commit(&path, "manual change").unwrap();
+
+        write_file(work.path(), "note.md", "auto edit\n");
+        git_auto_commit(&path, "auto-save", true).unwrap();
+        let log = git_log(&path, 10).unwrap();
+        assert_eq!(log.len(), 3);
+        assert!(log.iter().any(|commit| commit.message == "manual change"));
+
+        write_file(work.path(), "note.md", "auto edit 2\n");
+        git_auto_commit(&path, "auto-save", true).unwrap();
+        assert_eq!(git_log(&path, 10).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn auto_commit_after_push_creates_new_commit() {
+        let (_isolated, work, _origin) = setup_repo_with_origin();
+        let path = path_str(work.path());
+
+        write_file(work.path(), "note.md", "edit\n");
+        git_auto_commit(&path, "auto-save", true).unwrap();
+        git_push(&path).unwrap();
+
+        // 已推送的自动提交不再 amend，避免改写远程历史
+        write_file(work.path(), "note.md", "edit 2\n");
+        git_auto_commit(&path, "auto-save", true).unwrap();
+        assert_eq!(git_log(&path, 10).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn auto_commit_keeps_history_without_remote() {
+        let isolated = IsolatedConfig::new();
+        isolated.set_global("Global User", "global@example.com");
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_str(dir.path());
+        git_init(&path).unwrap();
+
+        write_file(dir.path(), "note.md", "first\n");
+        git_auto_commit(&path, "auto-save", true).unwrap();
+        write_file(dir.path(), "note.md", "second\n");
+        git_auto_commit(&path, "auto-save", true).unwrap();
+
+        // 没有远程时保留完整的本地历史
+        assert_eq!(git_log(&path, 10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn auto_commit_without_amend_flag_keeps_commits() {
+        let (_isolated, work, _origin) = setup_repo_with_origin();
+        let path = path_str(work.path());
+
+        write_file(work.path(), "note.md", "first edit\n");
+        git_auto_commit(&path, "auto-save", false).unwrap();
+        write_file(work.path(), "note.md", "second edit\n");
+        git_auto_commit(&path, "auto-save", false).unwrap();
+
+        // 关闭合并后，每次自动保存都是独立提交
+        assert_eq!(git_log(&path, 10).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn auto_commit_skips_without_identity() {
+        let _isolated = IsolatedConfig::new();
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_str(dir.path());
+        git_init(&path).unwrap();
+        write_file(dir.path(), "note.md", "hello\n");
+
+        // 身份未配置时静默跳过，不产生提交也不报错
+        git_auto_commit(&path, "auto-save", true).unwrap();
+        assert!(git_log(&path, 10).unwrap_or_default().is_empty());
     }
 
     #[test]

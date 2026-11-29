@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect } from 'react';
 
-import type { BookInfo, BookKind } from '../types';
-import { listBooks, newBook as apiNewBook, deleteBook as apiDeleteBook, renameBook as apiRenameBook, importBook as apiImportBook, importMarkdownDir as apiImportMarkdownDir, getBooksDir as apiGetBooksDir, setBooksDir as apiSetBooksDir, getGlobalGitUser, setGlobalGitUser, getProxySetting, setProxySetting } from '../utils/commands';
+import type { AutoCommitSettings, BookInfo, BookKind } from '../types';
+import { listBooks, newBook as apiNewBook, deleteBook as apiDeleteBook, renameBook as apiRenameBook, importBook as apiImportBook, importMarkdownDir as apiImportMarkdownDir, getBooksDir as apiGetBooksDir, setBooksDir as apiSetBooksDir, getGlobalGitUser, setGlobalGitUser, getProxySetting, setProxySetting, getAutoCommitSettings, setAutoCommitSettings } from '../utils/commands';
 
 export function useBooks() {
   const [books, setBooks] = useState<BookInfo[]>([]);
@@ -63,12 +63,14 @@ export function useBooks() {
   const getGlobalSettings = useCallback(async () => {
     const [name, email] = await getGlobalGitUser();
     const proxy = await getProxySetting();
-    return { name, email, proxy };
+    const autoCommit = await getAutoCommitSettings();
+    return { name, email, proxy, autoCommit };
   }, []);
 
-  const setGlobalSettings = useCallback(async (name: string, email: string, proxy: string) => {
+  const setGlobalSettings = useCallback(async (name: string, email: string, proxy: string, autoCommit: AutoCommitSettings) => {
     await setGlobalGitUser(name, email);
     await setProxySetting(proxy);
+    await setAutoCommitSettings(autoCommit);
   }, []);
 
   return { books, loading, refresh, createBook, removeBook, changeBookName, importExternalBook, importMarkdownBook, getBooksDirectory, getGlobalSettings, setGlobalSettings };

@@ -32,12 +32,20 @@ import SearchDialog from '../components/SearchDialog'
 import { useBook } from '../hooks/useBook'
 import { useBookActivity } from '../hooks/useBookActivity'
 import { useRepoState } from '../hooks/useRepoState'
-import type { BookIdentity, BookInfo, Chapter, MigrationReport } from '../types'
+import type {
+  AutoCommitSettings,
+  BookIdentity,
+  BookInfo,
+  Chapter,
+  MigrationReport,
+} from '../types'
 import {
   attemptMerge,
+  DEFAULT_AUTO_COMMIT_SETTINGS,
   deleteBook,
   enableVersionControl,
   formatInvokeError,
+  getAutoCommitSettings,
   getBookIdentity,
   renameBook,
   resolveConflict,
@@ -114,6 +122,10 @@ export default function BookDetail({
   const [problemTotal, setProblemTotal] = useState(0)
   const [problemsOpen, setProblemsOpen] = useState(false)
   const [migrationOpen, setMigrationOpen] = useState(false)
+  const [autoCommitSettings, setAutoCommitSettings] =
+    useState<AutoCommitSettings>(DEFAULT_AUTO_COMMIT_SETTINGS)
+  const autoCommitSettingsRef = useRef(autoCommitSettings)
+  autoCommitSettingsRef.current = autoCommitSettings
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved')
   const [saveError, setSaveError] = useState<string | null>(null)
   const saveRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -154,6 +166,10 @@ export default function BookDetail({
     void refreshProblemCount()
   }, [refreshProblemCount])
 
+  useEffect(() => {
+    void getAutoCommitSettings().then(setAutoCommitSettings).catch(() => {})
+  }, [bookPath])
+
   const handleMigrationApplied = useCallback(
     async (report: MigrationReport) => {
       const remapped = selectedChapterId
@@ -191,9 +207,9 @@ export default function BookDetail({
     setCommitDialogOpen(true)
     void refreshActivity()
     const state = await refreshRepoState()
-    // 未初始化仓库时不再读取身份与远程，避免弹出无意义的错误
-    if (!state?.initialized) return
     await refreshIdentity()
+    // 未初始化仓库时仍会展示全局身份，供启用前确认
+    if (!state?.initialized) return
     try {
       const url = await getRemoteUrl()
       setRemoteUrlState(url || '')
@@ -209,26 +225,29 @@ export default function BookDetail({
     setGitError,
   ])
 
-  const handleEnableRepo = useCallback(async () => {
-    setSyncOutput('')
-    try {
-      await enableVersionControl(bookPath)
-      await refreshRepoState()
-      await refreshIdentity()
-      void refreshActivity()
-    } catch (e) {
-      const message = formatInvokeError(e)
-      setSyncOutput(message)
-      setGitError(message)
-      throw e
-    }
-  }, [
-    bookPath,
-    refreshRepoState,
-    refreshIdentity,
-    refreshActivity,
-    setGitError,
-  ])
+  const handleEnableRepo = useCallback(
+    async (name: string, email: string) => {
+      setSyncOutput('')
+      try {
+        await enableVersionControl(bookPath, name, email)
+        await refreshRepoState()
+        await refreshIdentity()
+        void refreshActivity()
+      } catch (e) {
+        const message = formatInvokeError(e)
+        setSyncOutput(message)
+        setGitError(message)
+        throw e
+      }
+    },
+    [
+      bookPath,
+      refreshRepoState,
+      refreshIdentity,
+      refreshActivity,
+      setGitError,
+    ],
+  )
 
   // Select initial chapter from search result
   useEffect(() => {
@@ -312,16 +331,23 @@ export default function BookDetail({
     [drawerWidth],
   )
 
-  // Auto-commit every 10 minutes
+  // Auto-commit on the configured interval
   useEffect(() => {
+    if (!autoCommitSettings.enabled || autoCommitSettings.interval_minutes <= 0) {
+      return
+    }
     const id = setInterval(
       () => {
         runAutoCommit('auto-save')
       },
-      10 * 60 * 1000,
+      autoCommitSettings.interval_minutes * 60 * 1000,
     )
     return () => clearInterval(id)
-  }, [runAutoCommit])
+  }, [
+    runAutoCommit,
+    autoCommitSettings.enabled,
+    autoCommitSettings.interval_minutes,
+  ])
 
   // Auto-commit on chapter switch
   const prevChapterRef = useRef(selectedChapterId)
@@ -330,7 +356,10 @@ export default function BookDetail({
       prevChapterRef.current &&
       prevChapterRef.current !== selectedChapterId
     ) {
-      runAutoCommit('auto-save before switch')
+      const settings = autoCommitSettingsRef.current
+      if (settings.enabled && settings.on_chapter_switch) {
+        runAutoCommit('auto-save before switch')
+      }
     }
     prevChapterRef.current = selectedChapterId
   }, [selectedChapterId, runAutoCommit])
@@ -338,6 +367,8 @@ export default function BookDetail({
   // Auto-commit on unmount (app close / back to shelf)
   useEffect(() => {
     return () => {
+      const settings = autoCommitSettingsRef.current
+      if (!settings.enabled || !settings.on_exit) return
       autoCommit('auto-save').catch(() => {})
     }
   }, [autoCommit])

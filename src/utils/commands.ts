@@ -2,6 +2,7 @@ import { invoke, convertFileSrc } from '@tauri-apps/api/core'
 
 import type {
   ActivityItem,
+  AutoCommitSettings,
   BackendInfo,
   BookIdentity,
   BookInfo,
@@ -186,6 +187,14 @@ export function gitCommit(bookPath: string, message: string): Promise<void> {
   return invoke('git_commit', { bookPath, message })
 }
 
+/** 自动提交：未推送的自动提交会 amend，避免每次保存都产生新提交 */
+export function gitAutoCommit(
+  bookPath: string,
+  message: string,
+): Promise<void> {
+  return invoke('git_auto_commit', { bookPath, message })
+}
+
 export function gitLog(
   bookPath: string,
   maxCount?: number,
@@ -222,9 +231,13 @@ export function getRepoState(bookPath: string): Promise<RepoState> {
   return invoke('get_repo_state', { bookPath })
 }
 
-/** 为书籍启用版本管理：初始化仓库并用当前生效身份创建初始提交 */
-export function enableVersionControl(bookPath: string): Promise<RepoState> {
-  return invoke('enable_version_control', { bookPath })
+/** 为书籍启用版本管理：先写入确认过的提交身份，再初始化仓库，不自动提交 */
+export function enableVersionControl(
+  bookPath: string,
+  name: string,
+  email: string,
+): Promise<RepoState> {
+  return invoke('enable_version_control', { bookPath, name, email })
 }
 
 /** 读取单个改动文件相对 HEAD 的差异 */
@@ -251,7 +264,7 @@ export function migrateChapterIds(
 }
 
 /** 前端要求的后端契约版本，必须与 src-tauri/src/commands.rs 的 BACKEND_API_LEVEL 一致 */
-export const EXPECTED_BACKEND_API = 4
+export const EXPECTED_BACKEND_API = 7
 
 /** 读取后端版本信息，用于检测前端与旧二进制不匹配 */
 export function getBackendInfo(): Promise<BackendInfo> {
@@ -338,6 +351,26 @@ export function getProxySetting(): Promise<string> {
 
 export function setProxySetting(proxy: string): Promise<void> {
   return invoke('set_proxy_setting', { proxy })
+}
+
+/** 全局自动提交规则 */
+export const DEFAULT_AUTO_COMMIT_SETTINGS: AutoCommitSettings = {
+  enabled: true,
+  interval_minutes: 10,
+  on_chapter_switch: true,
+  on_exit: true,
+  amend_unpushed: true,
+}
+
+export function getAutoCommitSettings(): Promise<AutoCommitSettings> {
+  return invoke('get_auto_commit_settings')
+}
+
+/** 保存全局自动提交规则，返回归一化后的结果 */
+export function setAutoCommitSettings(
+  settings: AutoCommitSettings,
+): Promise<AutoCommitSettings> {
+  return invoke('set_auto_commit_settings', { settings })
 }
 
 export function gitListConflicted(bookPath: string): Promise<string[]> {

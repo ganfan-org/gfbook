@@ -195,6 +195,42 @@ pub struct MigrationReport {
     pub skipped_v7: usize,
 }
 
+/// 全局自动提交规则；配置里缺失的字段按默认值处理。
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct AutoCommitSettings {
+    /// 自动提交总开关。
+    pub enabled: bool,
+    /// 定时提交间隔（分钟）；0 表示关闭定时。
+    pub interval_minutes: u32,
+    /// 切换章节时提交。
+    pub on_chapter_switch: bool,
+    /// 退出书籍时提交。
+    pub on_exit: bool,
+    /// 未推送的自动提交是否 amend 到上一条。
+    pub amend_unpushed: bool,
+}
+
+impl Default for AutoCommitSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_minutes: 10,
+            on_chapter_switch: true,
+            on_exit: true,
+            amend_unpushed: true,
+        }
+    }
+}
+
+impl AutoCommitSettings {
+    /// 约束取值范围，避免手工改配置写入异常值。
+    pub fn normalized(mut self) -> Self {
+        self.interval_minutes = self.interval_minutes.min(120);
+        self
+    }
+}
+
 /// 前后端版本握手信息。
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct BackendInfo {
