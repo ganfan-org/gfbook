@@ -38,6 +38,7 @@ pub fn run() {
             new_chapter,
             new_diary_entry,
             migrate_chapter_ids,
+            migrate_asset_ids,
             rename_diary_entry,
             update_diary_date,
             delete_chapter,

@@ -13,12 +13,12 @@ use crate::book_fs::{
 };
 use crate::error::AppError;
 use crate::models::{
-    flatten_chapters, ActivityItem, AutoCommitSettings, BackendInfo, BookIdentity, BookInfo, BookKind, BookMeta,
-    BookProblems, Chapter, CommitInfo, FileDiff, MigrationReport, RepoState, RepoSummary,
+    flatten_chapters, ActivityItem, AssetMigrationReport, AutoCommitSettings, BackendInfo, BookIdentity, BookInfo,
+    BookKind, BookMeta, BookProblems, Chapter, CommitInfo, FileDiff, MigrationReport, RepoState, RepoSummary,
 };
 
 /// 前端要求的后端契约版本。新增或变更命令时递增。
-pub const BACKEND_API_LEVEL: u32 = 9;
+pub const BACKEND_API_LEVEL: u32 = 10;
 use crate::repo;
 
 const CONFIG_FILE: &str = "gfbook-config.json";
@@ -1395,6 +1395,35 @@ pub fn migrate_chapter_ids(
     Ok(report)
 }
 
+/// 把非 v7 的附件文件名迁移为 UUID v7，并改写章节正文中的引用。
+/// `dry_run` 只返回变更计划，不落盘。
+#[tauri::command]
+pub fn migrate_asset_ids(
+    book_path: String,
+    dry_run: bool,
+    app_handle: tauri::AppHandle,
+) -> Result<AssetMigrationReport, String> {
+    let report = with_book_lock(&book_path, || {
+        crate::migration::migrate_assets(&book_path, dry_run, current_timestamp())
+    })
+    .map_err(String::from)?;
+
+    if !dry_run {
+        crate::logger::log_book_event(
+            &app_handle,
+            "migrate_asset_ids",
+            &format!(
+                "migrated {} assets, updated {} chapters",
+                report.items.len(),
+                report.updated_chapters
+            ),
+            &book_path,
+        );
+    }
+
+    Ok(report)
+}
+
 /// 重命名日记条目；只改 title，不动 date。正文首行是旧标题/旧日期时会同步。
 #[tauri::command]
 pub fn rename_diary_entry(
@@ -1918,7 +1947,7 @@ pub fn download_image_url(book_path: String, url: String, app_handle: tauri::App
         .bytes()
         .map_err(|e| format!("Failed to read image data: {}", e))?;
 
-    let filename = format!("{}.{}", Uuid::new_v4(), ext);
+    let filename = format!("{}.{}", Uuid::now_v7(), ext);
     let dest = assets_dir.join(&filename);
     fs::write(&dest, &bytes).map_err(|e| format!("Failed to write image: {}", e))?;
 
@@ -1941,7 +1970,7 @@ pub fn save_image_data(
     let assets_dir = PathBuf::from(&book_path).join("assets");
     fs::create_dir_all(&assets_dir).map_err(|e| format!("Failed to create assets dir: {}", e))?;
 
-    let filename = format!("{}.{}", Uuid::new_v4(), ext);
+    let filename = format!("{}.{}", Uuid::now_v7(), ext);
     let dest = assets_dir.join(&filename);
 
     let bytes = base64_decode(&data_base64)?;
@@ -1998,7 +2027,7 @@ pub fn save_image_to_book(
         .and_then(|e| e.to_str())
         .unwrap_or("png")
         .to_lowercase();
-    let filename = format!("{}.{}", Uuid::new_v4(), ext);
+    let filename = format!("{}.{}", Uuid::now_v7(), ext);
     let dest = assets_dir.join(&filename);
 
     fs::copy(&source_path, &dest).map_err(|e| format!("Failed to copy image: {}", e))?;

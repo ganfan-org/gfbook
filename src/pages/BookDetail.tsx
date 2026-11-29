@@ -75,6 +75,8 @@ export default function BookDetail({
     meta,
     selectedChapterId,
     chapterContent,
+    contentVersion,
+    reloadChapter,
     selectChapter,
     saveChapter,
     createChapter,
@@ -182,14 +184,16 @@ export default function BookDetail({
       await refreshMeta()
       await refreshProblemCount()
       scheduleRefresh()
-      if (remapped) await selectChapter(remapped.new_id)
+      // 附件迁移也会改写正文引用，迁移后统一重新加载当前章节
+      const targetId = remapped?.new_id ?? selectedChapterId
+      if (targetId) await reloadChapter(targetId)
     },
     [
       selectedChapterId,
       refreshMeta,
       refreshProblemCount,
       scheduleRefresh,
-      selectChapter,
+      reloadChapter,
     ],
   )
 
@@ -864,7 +868,7 @@ export default function BookDetail({
       >
         {selectedChapter ? (
           <ChapterEditor
-            key={selectedChapter.id}
+            key={`${selectedChapter.id}-${contentVersion}`}
             bookPath={bookPath}
             content={chapterContent}
             documentTitle={selectedChapter.title}

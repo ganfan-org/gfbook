@@ -195,6 +195,30 @@ pub struct MigrationReport {
     pub skipped_v7: usize,
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct AssetMigrationItem {
+    pub old_name: String,
+    pub new_name: String,
+    pub size: u64,
+    /// 文件系统里的原始创建时间（毫秒）。
+    pub created_time: u64,
+    /// 生成 UUID v7 实际使用的时间（毫秒）。
+    pub used_time: u64,
+    pub fallback_time: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct AssetMigrationReport {
+    pub book_path: String,
+    pub dry_run: bool,
+    pub items: Vec<AssetMigrationItem>,
+    /// 时间无法读取、退回当前时间的旧文件名。
+    pub fallback_names: Vec<String>,
+    pub skipped_v7: usize,
+    /// 正文引用被改写的章节文件数
+    pub updated_chapters: usize,
+}
+
 /// 全局自动提交规则；配置里缺失的字段按默认值处理。
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(default)]

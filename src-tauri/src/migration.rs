@@ -1,12 +1,15 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use uuid::{ContextV7, Timestamp, Uuid};
 
-use crate::book_fs::{chapter_file_path, normalize_legacy_diary_dates, save_meta, META_FILE};
+use crate::book_fs::{chapter_file_path, normalize_legacy_diary_dates, save_meta, CHAPTERS_DIR, META_FILE};
 use crate::error::{io_error, AppError};
-use crate::models::{flatten_chapters, BookMeta, Chapter, MigrationItem, MigrationReport};
+use crate::models::{
+    flatten_chapters, AssetMigrationItem, AssetMigrationReport, BookMeta, Chapter, MigrationItem, MigrationReport,
+};
 
 /// 早于 2000-01-01 的 `created_time` 视为异常数据（多半是秒级时间戳或占位值）。
 const MIN_REASONABLE_CREATED_TIME: u64 = 946_684_800_000;
@@ -179,6 +182,249 @@ fn rollback_renames(book_path: &str, renamed: &[(String, String)]) {
             chapter_file_path(book_path, new_id),
             chapter_file_path(book_path, old_id),
         );
+    }
+}
+
+struct AssetCandidate {
+    old_name: String,
+    new_name: String,
+    size: u64,
+    created_time: u64,
+    used_time: u64,
+    fallback_time: bool,
+}
+
+/// 将 `assets/` 下非 v7 的附件文件名迁移为 UUID v7，并同步改写章节正文里的引用。
+///
+/// 时间优先取文件创建时间，其次修改时间，都不可用时退回 `now`。
+/// `dry_run` 只统计变更，不改名、不写正文。
+pub fn migrate_assets(book_path: &str, dry_run: bool, now: u64) -> Result<AssetMigrationReport, AppError> {
+    let assets_dir = Path::new(book_path).join("assets");
+    let mut candidates = Vec::new();
+    let mut fallback_names = Vec::new();
+    let mut skipped_v7 = 0usize;
+
+    if assets_dir.exists() {
+        let entries =
+            fs::read_dir(&assets_dir).map_err(|e| io_error(&format!("Failed to read {}", assets_dir.display()), e))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| io_error("Failed to read asset entry", e))?;
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let old_name = entry.file_name().to_string_lossy().to_string();
+            // 跳过 .DS_Store、.gitkeep 等隐藏文件
+            if old_name.starts_with('.') {
+                continue;
+            }
+            let stem = match path.file_stem().and_then(|value| value.to_str()) {
+                Some(stem) => stem,
+                None => continue,
+            };
+            if is_v7(stem) {
+                skipped_v7 += 1;
+                continue;
+            }
+
+            let (created_time, used_time, fallback_time) = asset_times(&path, now);
+            if fallback_time {
+                fallback_names.push(old_name.clone());
+            }
+            let size = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+            candidates.push(AssetCandidate {
+                new_name: String::new(),
+                old_name,
+                size,
+                created_time,
+                used_time,
+                fallback_time,
+            });
+        }
+    }
+
+    candidates.sort_by(|a, b| a.used_time.cmp(&b.used_time).then(a.old_name.cmp(&b.old_name)));
+    let context = ContextV7::new();
+    for candidate in &mut candidates {
+        candidate.new_name = asset_name_with_uuid(&context, &candidate.old_name, candidate.used_time);
+    }
+
+    let mapping: HashMap<String, String> = candidates
+        .iter()
+        .map(|candidate| (candidate.old_name.clone(), candidate.new_name.clone()))
+        .collect();
+    let rewrites = rewrite_chapter_references(book_path, &mapping)?;
+    let updated_chapters = rewrites.len();
+
+    let report = AssetMigrationReport {
+        book_path: book_path.to_string(),
+        dry_run,
+        items: candidates
+            .iter()
+            .map(|candidate| AssetMigrationItem {
+                old_name: candidate.old_name.clone(),
+                new_name: candidate.new_name.clone(),
+                size: candidate.size,
+                created_time: candidate.created_time,
+                used_time: candidate.used_time,
+                fallback_time: candidate.fallback_time,
+            })
+            .collect(),
+        fallback_names,
+        skipped_v7,
+        updated_chapters,
+    };
+
+    if dry_run || candidates.is_empty() {
+        return Ok(report);
+    }
+
+    apply_assets(book_path, &candidates, rewrites)?;
+    Ok(report)
+}
+
+fn system_time_millis(time: std::time::SystemTime) -> Option<u64> {
+    time.duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_millis() as u64)
+}
+
+fn asset_times(path: &Path, now: u64) -> (u64, u64, bool) {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(_) => return (0, now, true),
+    };
+    let created = metadata.created().ok().and_then(system_time_millis).unwrap_or(0);
+    if is_reasonable_time(created, now) {
+        return (created, created, false);
+    }
+    if let Some(modified) = metadata.modified().ok().and_then(system_time_millis) {
+        if is_reasonable_time(modified, now) {
+            return (created, modified, true);
+        }
+    }
+    (created, now, true)
+}
+
+fn asset_name_with_uuid(context: &ContextV7, old_name: &str, millis: u64) -> String {
+    let extension = Path::new(old_name)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+    let uuid = uuid_v7_at(context, millis);
+    if extension.is_empty() {
+        uuid
+    } else {
+        format!("{}.{}", uuid, extension)
+    }
+}
+
+struct ChapterRewrite {
+    path: PathBuf,
+    original: String,
+    updated: String,
+}
+
+fn rewrite_chapter_references(
+    book_path: &str,
+    mapping: &HashMap<String, String>,
+) -> Result<Vec<ChapterRewrite>, AppError> {
+    let chapters_dir = Path::new(book_path).join(CHAPTERS_DIR);
+    if !chapters_dir.exists() || mapping.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // 长名字优先替换，避免短名字是长名字前缀时误伤
+    let mut pairs: Vec<(&String, &String)> = mapping.iter().collect();
+    pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+
+    let mut rewrites = Vec::new();
+    let entries =
+        fs::read_dir(&chapters_dir).map_err(|e| io_error(&format!("Failed to read {}", chapters_dir.display()), e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| io_error("Failed to read chapter entry", e))?;
+        let path = entry.path();
+        if !path.is_file() || path.extension().and_then(|value| value.to_str()) != Some("md") {
+            continue;
+        }
+        let original =
+            fs::read_to_string(&path).map_err(|e| io_error(&format!("Failed to read {}", path.display()), e))?;
+        let mut updated = original.clone();
+        for (old_name, new_name) in &pairs {
+            updated = updated.replace(old_name.as_str(), new_name.as_str());
+            let encoded_old = percent_encode_path(old_name);
+            if encoded_old != **old_name {
+                let encoded_new = percent_encode_path(new_name);
+                updated = updated.replace(&encoded_old, &encoded_new);
+                let lower_old = encoded_old.to_ascii_lowercase();
+                if lower_old != encoded_old {
+                    updated = updated.replace(&lower_old, &encoded_new);
+                }
+            }
+        }
+        if updated != original {
+            rewrites.push(ChapterRewrite {
+                path,
+                original,
+                updated,
+            });
+        }
+    }
+    Ok(rewrites)
+}
+
+fn percent_encode_path(input: &str) -> String {
+    let mut out = String::new();
+    for &byte in input.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{:02X}", byte));
+        }
+    }
+    out
+}
+
+fn apply_assets(book_path: &str, candidates: &[AssetCandidate], rewrites: Vec<ChapterRewrite>) -> Result<(), AppError> {
+    let assets_dir = Path::new(book_path).join("assets");
+    for candidate in candidates {
+        let target = assets_dir.join(&candidate.new_name);
+        if target.exists() {
+            return Err(AppError::new(
+                "E_MIGRATE",
+                format!("Target asset already exists: {}", target.display()),
+            ));
+        }
+    }
+
+    let mut renamed: Vec<(String, String)> = Vec::new();
+    for candidate in candidates {
+        let from = assets_dir.join(&candidate.old_name);
+        let to = assets_dir.join(&candidate.new_name);
+        if let Err(error) = fs::rename(&from, &to) {
+            rollback_asset_renames(&assets_dir, &renamed);
+            return Err(io_error(&format!("Failed to rename {}", from.display()), error));
+        }
+        renamed.push((candidate.old_name.clone(), candidate.new_name.clone()));
+    }
+
+    let mut written: Vec<(PathBuf, String)> = Vec::new();
+    for rewrite in rewrites {
+        if let Err(error) = fs::write(&rewrite.path, &rewrite.updated) {
+            for (path, original) in written.iter().rev() {
+                let _ = fs::write(path, original);
+            }
+            rollback_asset_renames(&assets_dir, &renamed);
+            return Err(io_error(&format!("Failed to write {}", rewrite.path.display()), error));
+        }
+        written.push((rewrite.path, rewrite.original));
+    }
+    Ok(())
+}
+
+fn rollback_asset_renames(assets_dir: &Path, renamed: &[(String, String)]) {
+    for (old_name, new_name) in renamed.iter().rev() {
+        let _ = fs::rename(assets_dir.join(new_name), assets_dir.join(old_name));
     }
 }
 
@@ -423,5 +669,118 @@ mod tests {
             fs::read_to_string(chapter_file_path(&path, &report.items[1].new_id)).unwrap(),
             "body of legacy-child"
         );
+    }
+
+    // ── 附件迁移 ──────────────────────────────────────────
+
+    /// 文件创建时间取当前时间，测试里用一个足够远的“现在”，避免被判为异常。
+    const ASSET_NOW: u64 = 4_102_444_800_000;
+
+    fn setup_asset_book(body: &str, assets: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("chapters")).unwrap();
+        fs::create_dir_all(root.join("assets")).unwrap();
+        fs::write(root.join("chapters/ch1.md"), body).unwrap();
+        for (name, content) in assets {
+            fs::write(root.join("assets").join(name), content).unwrap();
+        }
+        let meta = BookMeta {
+            title: "Test".to_string(),
+            schema_version: 1,
+            kind: BookKind::Book,
+            created_time: 0,
+            updated_time: 0,
+            chapters: vec![chapter("ch1", "One", NOW, None, vec![])],
+        };
+        fs::write(root.join(META_FILE), serde_yaml::to_string(&meta).unwrap()).unwrap();
+        dir
+    }
+
+    fn asset_stem(name: &str) -> &str {
+        name.split('.').next().unwrap_or(name)
+    }
+
+    #[test]
+    fn asset_dry_run_reports_without_touching_disk() {
+        let dir = setup_asset_book("![](assets/legacy.png)", &[("legacy.png", "png")]);
+        let path = book_path(&dir);
+
+        let report = migrate_assets(&path, true, ASSET_NOW).unwrap();
+        let item = &report.items[0];
+
+        assert!(report.dry_run);
+        assert_eq!(item.old_name, "legacy.png");
+        assert!(item.new_name.ends_with(".png"));
+        assert_eq!(v7_millis(asset_stem(&item.new_name)), item.used_time);
+        assert_eq!(report.updated_chapters, 1);
+        assert!(dir.path().join("assets/legacy.png").exists());
+        assert!(!dir.path().join("assets").join(&item.new_name).exists());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("chapters/ch1.md")).unwrap(),
+            "![](assets/legacy.png)"
+        );
+    }
+
+    #[test]
+    fn asset_apply_renames_and_updates_references() {
+        let dir = setup_asset_book("![](assets/legacy.png)", &[("legacy.png", "png")]);
+        let path = book_path(&dir);
+
+        let report = migrate_assets(&path, false, ASSET_NOW).unwrap();
+        let new_name = report.items[0].new_name.clone();
+
+        assert!(!dir.path().join("assets/legacy.png").exists());
+        assert!(dir.path().join("assets").join(&new_name).exists());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("chapters/ch1.md")).unwrap(),
+            format!("![](assets/{})", new_name)
+        );
+        assert_eq!(report.updated_chapters, 1);
+    }
+
+    #[test]
+    fn asset_v7_names_are_skipped_and_migration_is_idempotent() {
+        let existing = format!("{}.png", Uuid::now_v7());
+        let dir = setup_asset_book("", &[("legacy.png", "png"), (&existing, "png")]);
+        let path = book_path(&dir);
+
+        let first = migrate_assets(&path, false, ASSET_NOW).unwrap();
+        assert_eq!(first.items.len(), 1);
+        assert_eq!(first.skipped_v7, 1);
+
+        let second = migrate_assets(&path, false, ASSET_NOW).unwrap();
+        assert!(second.items.is_empty());
+        assert_eq!(second.skipped_v7, 2);
+        assert!(dir.path().join("assets").join(&existing).exists());
+    }
+
+    #[test]
+    fn asset_invalid_time_falls_back_to_now() {
+        let dir = setup_asset_book("", &[("legacy.png", "png")]);
+        let path = book_path(&dir);
+        // 文件创建于当前时间，NOW 早于它一天以上，触发回退
+        let report = migrate_assets(&path, true, NOW).unwrap();
+        let item = &report.items[0];
+
+        assert!(item.fallback_time);
+        assert_eq!(item.used_time, NOW);
+        assert_eq!(v7_millis(asset_stem(&item.new_name)), NOW);
+        assert_eq!(report.fallback_names, vec!["legacy.png".to_string()]);
+    }
+
+    #[test]
+    fn asset_reference_with_percent_encoding_is_rewritten() {
+        let dir = setup_asset_book("![](assets/%E5%9B%BE%E7%89%87.png)", &[("图片.png", "png")]);
+        let path = book_path(&dir);
+
+        let report = migrate_assets(&path, false, ASSET_NOW).unwrap();
+        let new_name = report.items[0].new_name.clone();
+
+        assert_eq!(
+            fs::read_to_string(dir.path().join("chapters/ch1.md")).unwrap(),
+            format!("![](assets/{})", new_name)
+        );
+        assert!(dir.path().join("assets").join(&new_name).exists());
     }
 }

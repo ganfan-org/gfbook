@@ -276,13 +276,19 @@ const en: typeof zh = {
     },
   },
   migration: {
-    button: 'Migrate Chapter IDs',
-    title: 'Migrate Chapter IDs',
+    button: 'Migrate Legacy IDs',
+    title: 'Migrate Legacy IDs',
     intro:
-      'Rewrite non-v7 chapter and diary IDs as UUID v7 using each entry’s original creation time. Content and dates are not changed.',
+      'Rewrite non-v7 chapter and diary IDs and attachment filenames as UUID v7 using their original creation times. Diary dates and content are not changed.',
     planSummary: '{{n}} entries will be migrated. Review the plan before writing to disk.',
-    empty: 'All chapter IDs are already UUID v7. Nothing to migrate.',
+    empty: 'All chapters and attachments already use UUID v7. Nothing to migrate.',
     done: 'Migrated {{n}} entries. Content and dates are unchanged.',
+    chaptersTitle: 'Chapters / diary ({{n}})',
+    attachmentsTitle: 'Attachments ({{n}})',
+    assetSkippedV7: '{{n}} attachments already use UUID v7 and were skipped',
+    assetUpdatedChapters: 'Attachment references in {{n}} chapter files will be updated',
+    assetFallbackTitle:
+      'These attachments have no usable creation time and fall back to modification or current time:',
     skippedV7: 'Skipped {{n}} entries that are already UUID v7.',
     fallbackTitle:
       'These entries have missing or invalid creation times and will use the current time:',

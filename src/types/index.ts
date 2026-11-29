@@ -142,6 +142,24 @@ export interface MigrationReport {
   skipped_v7: number;
 }
 
+export interface AssetMigrationItem {
+  old_name: string;
+  new_name: string;
+  size: number;
+  created_time: number;
+  used_time: number;
+  fallback_time: boolean;
+}
+
+export interface AssetMigrationReport {
+  book_path: string;
+  dry_run: boolean;
+  items: AssetMigrationItem[];
+  fallback_names: string[];
+  skipped_v7: number;
+  updated_chapters: number;
+}
+
 /** 全局自动提交规则 */
 export interface AutoCommitSettings {
   enabled: boolean;

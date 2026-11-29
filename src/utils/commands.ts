@@ -2,6 +2,7 @@ import { invoke, convertFileSrc } from '@tauri-apps/api/core'
 
 import type {
   ActivityItem,
+  AssetMigrationReport,
   AutoCommitSettings,
   BackendInfo,
   BookIdentity,
@@ -272,8 +273,15 @@ export function migrateChapterIds(
   return invoke('migrate_chapter_ids', { bookPath, dryRun })
 }
 
+export function migrateAssetIds(
+  bookPath: string,
+  dryRun: boolean,
+): Promise<AssetMigrationReport> {
+  return invoke('migrate_asset_ids', { bookPath, dryRun })
+}
+
 /** 前端要求的后端契约版本，必须与 src-tauri/src/commands.rs 的 BACKEND_API_LEVEL 一致 */
-export const EXPECTED_BACKEND_API = 9
+export const EXPECTED_BACKEND_API = 10
 
 /** 读取后端版本信息，用于检测前端与旧二进制不匹配 */
 export function getBackendInfo(): Promise<BackendInfo> {

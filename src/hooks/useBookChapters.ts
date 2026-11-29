@@ -23,6 +23,8 @@ export function useBookChapters(bookPath: string | null) {
     null,
   )
   const [chapterContent, setChapterContent] = useState('')
+  /** 每次强制重载章节时递增，用于让编辑器丢弃旧状态并重新挂载 */
+  const [contentVersion, setContentVersion] = useState(0)
 
   const refreshMeta = useCallback(async () => {
     if (!bookPath) return
@@ -48,6 +50,25 @@ export function useBookChapters(bookPath: string | null) {
         console.error('Failed to read chapter:', e)
         setChapterContent('')
         setSelectedChapterId(chapterId)
+      }
+    },
+    [bookPath],
+  )
+
+  /**
+   * 从磁盘重新加载章节，并强制编辑器重新挂载。
+   * 迁移等外部改写正文后使用，避免编辑器把旧内容再写回去。
+   */
+  const reloadChapter = useCallback(
+    async (chapterId: string) => {
+      if (!bookPath) return
+      try {
+        const content = await readChapter(bookPath, chapterId)
+        setChapterContent(content)
+        setSelectedChapterId(chapterId)
+        setContentVersion((version) => version + 1)
+      } catch (e) {
+        console.error('Failed to reload chapter:', e)
       }
     },
     [bookPath],
@@ -161,8 +182,10 @@ export function useBookChapters(bookPath: string | null) {
     loading,
     selectedChapterId,
     chapterContent,
+    contentVersion,
     refreshMeta,
     selectChapter,
+    reloadChapter,
     saveChapter,
     createChapter,
     createDiaryEntry,
