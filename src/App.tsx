@@ -70,6 +70,7 @@ function App() {
             setCurrentBook(null)
             setPendingChapterId(null)
           }}
+          onBookRenamed={(info) => setCurrentBook(info)}
         />
       ) : (
         <BookShelf

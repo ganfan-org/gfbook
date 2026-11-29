@@ -40,6 +40,7 @@ interface BookSettingsDialogProps {
   bookTitle: string
   updatedTime: number
   onRename: (title: string) => Promise<void>
+  onRenameFolder: (name: string) => Promise<void>
   onDelete: () => Promise<void>
   onRevealInFinder: () => void
   // 版本 / 仓库
@@ -77,6 +78,12 @@ interface BookSettingsDialogProps {
 }
 
 type TabKey = 'info' | 'version' | 'activity'
+
+/** 取书目录的最后一级作为文件夹名 */
+function folderNameOf(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] ?? ''
+}
 
 /** 按事件名归类，供记录页筛选 */
 function eventCategory(event: string): ActivityCategory {
@@ -138,6 +145,7 @@ export default function BookSettingsDialog({
   bookTitle,
   updatedTime,
   onRename,
+  onRenameFolder,
   onDelete,
   onRevealInFinder,
   repoState,
@@ -185,6 +193,9 @@ export default function BookSettingsDialog({
   const [enablingRepo, setEnablingRepo] = useState(false)
   const [enableError, setEnableError] = useState<string | null>(null)
   const [enableDone, setEnableDone] = useState(false)
+  const [folderValue, setFolderValue] = useState('')
+  const [folderRenaming, setFolderRenaming] = useState(false)
+  const [folderError, setFolderError] = useState<string | null>(null)
   const [diffFile, setDiffFile] = useState<string | null>(null)
   const [fileDiff, setFileDiff] = useState<FileDiff | null>(null)
   const [diffLoading, setDiffLoading] = useState(false)
@@ -195,12 +206,14 @@ export default function BookSettingsDialog({
   useEffect(() => {
     if (!open) return
     setRenameValue(bookTitle)
+    setFolderValue(folderNameOf(bookPath))
+    setFolderError(null)
     setEnableError(null)
     setEnableDone(false)
     setDiffFile(null)
     setFileDiff(null)
     setDiffError(null)
-  }, [open, bookTitle])
+  }, [open, bookTitle, bookPath])
 
   // 身份数据刷新后回填表单
   useEffect(() => {
@@ -233,6 +246,20 @@ export default function BookSettingsDialog({
   const handleRename = async () => {
     if (!renameValue.trim() || renameValue.trim() === bookTitle) return
     await onRename(renameValue.trim())
+  }
+
+  const handleRenameFolder = async () => {
+    const name = folderValue.trim()
+    if (!name || name === folderNameOf(bookPath)) return
+    setFolderRenaming(true)
+    setFolderError(null)
+    try {
+      await onRenameFolder(name)
+    } catch (e) {
+      setFolderError(formatInvokeError(e))
+    } finally {
+      setFolderRenaming(false)
+    }
   }
 
   const handleEnableRepo = async () => {
@@ -381,6 +408,50 @@ export default function BookSettingsDialog({
                 mt={1}
               >
                 {t('bookSettings.updated')}: {formatBookDate(updatedTime)}
+              </Typography>
+            )}
+
+            <Divider sx={{ my: 2 }} />
+
+            <Typography variant="subtitle2" gutterBottom>
+              {t('bookSettings.folderName')}
+            </Typography>
+            <Box display="flex" gap={1}>
+              <TextField
+                size="small"
+                fullWidth
+                value={folderValue}
+                onChange={(e) => setFolderValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleRenameFolder()
+                }}
+              />
+              <Button
+                variant="outlined"
+                size="small"
+                disabled={
+                  folderRenaming ||
+                  !folderValue.trim() ||
+                  folderValue.trim() === folderNameOf(bookPath)
+                }
+                onClick={handleRenameFolder}
+              >
+                {folderRenaming
+                  ? t('common.loading')
+                  : t('bookSettings.renameFolder')}
+              </Button>
+            </Box>
+            <Typography variant="caption" color="text.secondary">
+              {t('bookSettings.folderRenameHint')}
+            </Typography>
+            {folderError && (
+              <Typography
+                variant="caption"
+                color="error"
+                display="block"
+                mt={0.5}
+              >
+                {t('bookSettings.folderRenameFailed')}: {folderError}
               </Typography>
             )}
 

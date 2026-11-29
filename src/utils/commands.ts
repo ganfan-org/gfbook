@@ -40,6 +40,14 @@ export function renameBook(
   return invoke('rename_book', { bookPath, newTitle })
 }
 
+/** 重命名书籍在磁盘上的文件夹（同一父目录内） */
+export function renameBookFolder(
+  bookPath: string,
+  newName: string,
+): Promise<BookInfo> {
+  return invoke('rename_book_folder', { bookPath, newName })
+}
+
 export function getBooksDir(): Promise<string> {
   return invoke('get_books_dir_info')
 }
@@ -264,7 +272,7 @@ export function migrateChapterIds(
 }
 
 /** 前端要求的后端契约版本，必须与 src-tauri/src/commands.rs 的 BACKEND_API_LEVEL 一致 */
-export const EXPECTED_BACKEND_API = 7
+export const EXPECTED_BACKEND_API = 8
 
 /** 读取后端版本信息，用于检测前端与旧二进制不匹配 */
 export function getBackendInfo(): Promise<BackendInfo> {

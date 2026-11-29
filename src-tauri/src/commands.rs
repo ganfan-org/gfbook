@@ -18,7 +18,7 @@ use crate::models::{
 };
 
 /// 前端要求的后端契约版本。新增或变更命令时递增。
-pub const BACKEND_API_LEVEL: u32 = 7;
+pub const BACKEND_API_LEVEL: u32 = 8;
 use crate::repo;
 
 const CONFIG_FILE: &str = "gfbook-config.json";
@@ -405,6 +405,87 @@ pub fn rename_book(book_path: String, new_title: String, app_handle: tauri::AppH
     Ok(BookInfo {
         title: meta.title.clone(),
         path: path_str,
+        kind: meta.kind,
+        created_time: meta.created_time,
+        updated_time: meta.updated_time,
+    })
+}
+
+/// 把配置里的书籍路径从旧路径替换为新路径。
+fn replace_book_path(app_handle: &tauri::AppHandle, old_path: &str, new_path: &str) -> Result<(), String> {
+    let mut config = load_config(app_handle)?;
+    if let Some(books) = config.get_mut("books").and_then(|value| value.as_array_mut()) {
+        for entry in books.iter_mut() {
+            if entry.as_str() == Some(old_path) {
+                *entry = serde_json::json!(new_path);
+            }
+        }
+    }
+    save_config(app_handle, &config)
+}
+
+/// 重命名书籍在本地磁盘上的文件夹；只允许在同一父目录内改名。
+#[tauri::command]
+pub fn rename_book_folder(
+    book_path: String,
+    new_name: String,
+    app_handle: tauri::AppHandle,
+) -> Result<BookInfo, String> {
+    let new_name = new_name.trim().to_string();
+    validate_folder_name(&new_name)?;
+
+    let old_path = PathBuf::from(&book_path);
+    let parent = old_path
+        .parent()
+        .ok_or_else(|| "Cannot resolve book folder".to_string())?;
+    let current_name = old_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_string();
+
+    if new_name == current_name {
+        let meta = load_meta(&book_path)?;
+        return Ok(BookInfo {
+            title: meta.title,
+            path: book_path,
+            kind: meta.kind,
+            created_time: meta.created_time,
+            updated_time: meta.updated_time,
+        });
+    }
+
+    let new_path = parent.join(&new_name);
+    let new_path_str = new_path.to_string_lossy().to_string();
+    if new_path.exists() {
+        return Err(format!("Folder '{}' already exists", new_name));
+    }
+
+    with_book_lock(&book_path, || {
+        if !old_path.join(META_FILE).exists() {
+            return Err(AppError::new("E_NOT_BOOK", "Not a book directory"));
+        }
+        fs::rename(&old_path, &new_path).map_err(|e| crate::error::io_error("Failed to rename book folder", e))?;
+        if let Err(error) = replace_book_path(&app_handle, &book_path, &new_path_str) {
+            // 配置没写成功就把目录改回去，避免列表指向不存在的路径
+            let _ = fs::rename(&new_path, &old_path);
+            return Err(AppError::new("E_CONFIG", "Failed to update book list").with_detail(error));
+        }
+        Ok(())
+    })
+    .map_err(String::from)?;
+
+    let meta = load_meta(&new_path_str)?;
+    crate::logger::log_book_event(
+        &app_handle,
+        "rename_book_folder",
+        &format!("renamed folder '{}' to '{}'", current_name, new_name),
+        &new_path_str,
+    );
+
+    Ok(BookInfo {
+        title: meta.title,
+        path: new_path_str,
         kind: meta.kind,
         created_time: meta.created_time,
         updated_time: meta.updated_time,
@@ -1440,7 +1521,7 @@ where
             let handle = std::thread::spawn(move || {
                 let _ = tx.send(f());
             });
-            match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+            match rx.recv_timeout(std::time::Duration::from_secs(120)) {
                 Ok(Ok(msg)) => {
                     crate::logger::log_book_event(&app_handle, op_type, &format!("ok: {}", msg), &book_path_clone);
                     let _ = app_handle.emit(
@@ -1456,8 +1537,8 @@ where
                     );
                 }
                 Err(_) => {
-                    crate::logger::log_book_event(&app_handle, op_type, "timed out (30s)", &book_path_clone);
-                    let _ = app_handle.emit("git:done", serde_json::json!({"type": op_type, "ok": false, "message": "Operation timed out (30s)", "book_path": book_path_clone}));
+                    crate::logger::log_book_event(&app_handle, op_type, "timed out (120s)", &book_path_clone);
+                    let _ = app_handle.emit("git:done", serde_json::json!({"type": op_type, "ok": false, "message": "Operation timed out (120s)", "book_path": book_path_clone}));
                 }
             }
             let _ = handle.join();

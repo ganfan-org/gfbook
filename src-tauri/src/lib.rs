@@ -22,6 +22,7 @@ pub fn run() {
             new_book,
             delete_book,
             rename_book,
+            rename_book_folder,
             import_book,
             scan_markdown_dir,
             import_markdown_dir,

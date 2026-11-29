@@ -48,6 +48,7 @@ import {
   getAutoCommitSettings,
   getBookIdentity,
   renameBook,
+  renameBookFolder,
   resolveConflict,
   revealInFinder,
   scanBookProblems,
@@ -58,12 +59,15 @@ interface BookDetailProps {
   bookInfo: BookInfo
   initialChapterId?: string | null
   onBack: () => void
+  /** 文件夹改名后同步 App 中记录的书籍路径 */
+  onBookRenamed: (info: BookInfo) => void
 }
 
 export default function BookDetail({
   bookInfo,
   initialChapterId,
   onBack,
+  onBookRenamed,
 }: BookDetailProps) {
   const { t } = useTranslation()
   const bookPath = bookInfo.path
@@ -664,10 +668,15 @@ export default function BookDetail({
         : repoState.branch || t('repo.unborn'),
     )
     if (repoState.remote_url) {
-      if (repoState.ahead > 0) parts.push(`↑${repoState.ahead}`)
-      if (repoState.behind > 0) parts.push(`↓${repoState.behind}`)
-      if (repoState.ahead === 0 && repoState.behind === 0) {
-        parts.push(t('repo.synced'))
+      if (!repoState.tracking) {
+        // 还没推送过，ahead/behind 没有比较基准，不能显示为已同步
+        parts.push(t('repo.notPushed'))
+      } else {
+        if (repoState.ahead > 0) parts.push(`↑${repoState.ahead}`)
+        if (repoState.behind > 0) parts.push(`↓${repoState.behind}`)
+        if (repoState.ahead === 0 && repoState.behind === 0) {
+          parts.push(t('repo.synced'))
+        }
       }
     } else {
       parts.push(t('repo.noRemote'))
@@ -898,6 +907,10 @@ export default function BookDetail({
           await renameBook(bookPath, title)
           setLocalTitle(title)
           refreshMeta()
+        }}
+        onRenameFolder={async (name) => {
+          const info = await renameBookFolder(bookPath, name)
+          onBookRenamed(info)
         }}
         onDelete={async () => {
           await deleteBook(bookPath)

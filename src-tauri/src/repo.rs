@@ -391,18 +391,6 @@ fn commit_index(book_path: &str, message: &str, amend: bool) -> Result<(), AppEr
     Ok(())
 }
 
-/// 有可用身份时创建初始提交；没有身份时返回 `Ok(false)`，由调用方决定是否提示。
-pub fn initial_commit_if_identity(book_path: &str, message: &str) -> Result<bool, AppError> {
-    let repo = open_repo(book_path)?;
-    match get_signature(&repo) {
-        Ok(_) => {}
-        Err(error) if error.code == "E_NO_IDENTITY" => return Ok(false),
-        Err(error) => return Err(error),
-    }
-    git_commit(book_path, message)?;
-    Ok(true)
-}
-
 pub fn git_log(book_path: &str, max_count: u32) -> Result<Vec<CommitInfo>, AppError> {
     let repo = open_repo(book_path)?;
     log_commits(&repo, max_count)
@@ -561,7 +549,29 @@ pub fn repo_summary(book_path: &str) -> RepoSummary {
     }
 }
 
+/// 记录一次成功的同步（fetch / pull / push），供「上次同步」展示。
+/// 存在本地 Git 配置里，跟随仓库移动，也不会进入书籍内容。
+fn mark_synced(repo: &Repository) {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut config) = local_identity_config(repo) {
+        let _ = config.set_str("gfbook.lastsyncat", &seconds.to_string());
+    }
+}
+
 fn last_sync_at(repo: &Repository) -> Option<u64> {
+    if let Ok(config) = local_identity_config(repo) {
+        if let Ok(value) = config.get_string("gfbook.lastsyncat") {
+            if let Ok(seconds) = value.trim().parse::<u64>() {
+                if seconds > 0 {
+                    return Some(seconds);
+                }
+            }
+        }
+    }
+    // 兼容没有记录过时间的旧仓库：退回到 FETCH_HEAD 的修改时间
     let git_dir = repo.path().join("FETCH_HEAD");
     let modified = std::fs::metadata(git_dir).ok()?.modified().ok()?;
     modified
@@ -703,28 +713,36 @@ pub fn git_remote_set_url(book_path: &str, url: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+/// SSH 凭据回调。
+///
+/// 注意：`Cred::ssh_key_from_agent` 在 agent 没有可用身份时仍会返回 `Ok`，
+/// libgit2 随后认证失败并反复调用本回调，最终表现为网络操作一直挂起。
+/// 因此这里优先使用磁盘上的密钥，并限制重试次数。
 fn default_callbacks() -> RemoteCallbacks<'static> {
     let mut callbacks = RemoteCallbacks::new();
     let home = std::env::var("HOME").unwrap_or_default();
+    let attempts = std::cell::Cell::new(0usize);
 
     callbacks.credentials(move |_url, username_from_url, allowed_types| {
         let user = username_from_url.unwrap_or("git");
+        let key_paths: Vec<std::path::PathBuf> = ["id_ed25519", "id_rsa", "id_ecdsa"]
+            .iter()
+            .map(|name| std::path::PathBuf::from(&home).join(".ssh").join(name))
+            .filter(|path| path.exists())
+            .collect();
+
+        let attempt = attempts.get();
+        attempts.set(attempt + 1);
+        // 每把密钥最多试一次，最后再给 agent 一次机会
+        if attempt > key_paths.len() {
+            return Err(git2::Error::from_str("SSH authentication failed"));
+        }
+
         if allowed_types.contains(git2::CredentialType::SSH_KEY) {
-            if let Ok(cred) = Cred::ssh_key_from_agent(user) {
-                return Ok(cred);
+            if let Some(path) = key_paths.get(attempt) {
+                return Cred::ssh_key(user, None, path, None);
             }
-            let key_paths = [
-                std::path::PathBuf::from(&home).join(".ssh/id_ed25519"),
-                std::path::PathBuf::from(&home).join(".ssh/id_rsa"),
-                std::path::PathBuf::from(&home).join(".ssh/id_ecdsa"),
-            ];
-            for path in &key_paths {
-                if path.exists() {
-                    if let Ok(cred) = Cred::ssh_key(user, None, path, None) {
-                        return Ok(cred);
-                    }
-                }
-            }
+            return Cred::ssh_key_from_agent(user);
         }
         if allowed_types.contains(git2::CredentialType::USER_PASS_PLAINTEXT) {
             return Err(git2::Error::from_str(
@@ -751,6 +769,7 @@ pub fn git_fetch(book_path: &str) -> Result<String, AppError> {
     remote
         .fetch(&["+refs/heads/*:refs/remotes/origin/*"], Some(&mut options), None)
         .map_err(|e| git_error("Fetch failed", e))?;
+    mark_synced(&repo);
 
     Ok("Fetch completed".to_string())
 }
@@ -850,6 +869,7 @@ pub fn git_push(book_path: &str) -> Result<String, AppError> {
     remote
         .push(&[refspec.as_str()], Some(&mut options))
         .map_err(|e| git_error("Push failed", e))?;
+    mark_synced(&repo);
 
     // 首次推送后写入 upstream，后续 ahead/behind 才有依据
     let mut config = repo.config().map_err(|e| git_error("Failed to read Git config", e))?;
@@ -1164,19 +1184,6 @@ mod tests {
     }
 
     #[test]
-    fn initial_commit_skips_without_identity_and_runs_with_identity() {
-        let isolated = IsolatedConfig::new();
-        let dir = tempfile::tempdir().unwrap();
-        git_init(&path_str(dir.path())).unwrap();
-        write_file(dir.path(), "note.md", "hello\n");
-        assert!(!initial_commit_if_identity(&path_str(dir.path()), "init").unwrap());
-
-        isolated.set_global("Global User", "global@example.com");
-        assert!(initial_commit_if_identity(&path_str(dir.path()), "init").unwrap());
-        assert_eq!(git_log(&path_str(dir.path()), 10).unwrap().len(), 1);
-    }
-
-    #[test]
     fn enable_version_control_requires_identity_and_does_not_commit() {
         let _isolated = IsolatedConfig::new();
         let dir = tempfile::tempdir().unwrap();
@@ -1326,6 +1333,14 @@ mod tests {
         write_file(dir.path(), "draft.md", "fresh\n");
         let diff = file_diff(&path_str(dir.path()), "draft.md").unwrap();
         assert!(diff.diff.contains("+fresh"));
+    }
+
+    #[test]
+    fn last_sync_at_is_recorded_after_push() {
+        let (_isolated, work, _origin) = setup_repo_with_origin();
+        let state = repo_state(&path_str(work.path())).unwrap();
+        assert!(state.tracking.is_some());
+        assert!(state.last_sync_at.is_some());
     }
 
     #[test]
