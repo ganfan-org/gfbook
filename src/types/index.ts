@@ -115,6 +115,33 @@ export interface BookProblems {
   problems: Problem[];
 }
 
+/** 章节 id 迁移计划中的单个条目 */
+export interface MigrationItem {
+  old_id: string;
+  new_id: string;
+  title: string;
+  /** 相对书籍根目录的文件路径 */
+  file: string;
+  /** 元数据里的原始 created_time（毫秒） */
+  created_time: number;
+  /** 实际用于生成 UUID v7 的时间（毫秒） */
+  used_time: number;
+  /** created_time 缺失或异常，已退回当前时间 */
+  fallback_time: boolean;
+}
+
+export interface MigrationReport {
+  book_path: string;
+  dry_run: boolean;
+  items: MigrationItem[];
+  /** 创建时间缺失或异常、退回当前时间的旧 id */
+  fallback_ids: string[];
+  /** 正文文件缺失、本次无法迁移的旧 id */
+  skipped_missing_files: string[];
+  /** 已经是 UUID v7、本次跳过的条目数 */
+  skipped_v7: number;
+}
+
 /** 后端启动时返回的版本信息 */
 export interface BackendInfo {
   version: string;

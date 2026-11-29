@@ -11,6 +11,7 @@ import type {
   Chapter,
   CommitInfo,
   FileDiff,
+  MigrationReport,
   RepoState,
   RepoSummary,
 } from '../types'
@@ -241,8 +242,16 @@ export function scanBookProblems(bookPath: string): Promise<BookProblems> {
   return invoke('scan_book_problems', { bookPath })
 }
 
+/** 迁移章节 / 日记 id 到 UUID v7；dryRun 只生成计划，不落盘 */
+export function migrateChapterIds(
+  bookPath: string,
+  dryRun: boolean,
+): Promise<MigrationReport> {
+  return invoke('migrate_chapter_ids', { bookPath, dryRun })
+}
+
 /** 前端要求的后端契约版本，必须与 src-tauri/src/commands.rs 的 BACKEND_API_LEVEL 一致 */
-export const EXPECTED_BACKEND_API = 3
+export const EXPECTED_BACKEND_API = 4
 
 /** 读取后端版本信息，用于检测前端与旧二进制不匹配 */
 export function getBackendInfo(): Promise<BackendInfo> {

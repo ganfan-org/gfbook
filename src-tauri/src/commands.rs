@@ -8,17 +8,17 @@ use crate::book_fs::{
     chapter_file_path, create_chapter_file, current_timestamp, delete_chapter_file, load_meta,
     move_chapter as move_chapter_in_tree, move_chapter_down as move_chapter_down_in_tree,
     move_chapter_up as move_chapter_up_in_tree, read_chapter_file, remove_chapter_tree, save_meta, slugify,
-    sort_diary_entries, sync_entry_heading, validate_date, validate_diary_chapters, with_book_lock, write_chapter_file,
-    CHAPTERS_DIR, META_FILE,
+    sort_diary_entries, validate_date, validate_diary_chapters, with_book_lock, write_chapter_file, CHAPTERS_DIR,
+    META_FILE,
 };
 use crate::error::AppError;
 use crate::models::{
     flatten_chapters, ActivityItem, BackendInfo, BookIdentity, BookInfo, BookKind, BookMeta, BookProblems, Chapter,
-    CommitInfo, FileDiff, RepoState, RepoSummary,
+    CommitInfo, FileDiff, MigrationReport, RepoState, RepoSummary,
 };
 
 /// 前端要求的后端契约版本。新增或变更命令时递增。
-pub const BACKEND_API_LEVEL: u32 = 3;
+pub const BACKEND_API_LEVEL: u32 = 4;
 use crate::repo;
 
 const CONFIG_FILE: &str = "gfbook-config.json";
@@ -924,7 +924,7 @@ fn make_chapter_from_file(
     if !content.ends_with('\n') {
         content.push('\n');
     }
-    let id = Uuid::new_v4().to_string();
+    let id = Uuid::now_v7().to_string();
     write_imported_chapter(book_path, &id, &content)?;
     Ok(Chapter {
         id,
@@ -965,7 +965,7 @@ fn import_markdown_tree(
         if !content.ends_with('\n') {
             content.push('\n');
         }
-        let id = Uuid::new_v4().to_string();
+        let id = Uuid::now_v7().to_string();
         write_imported_chapter(book_path, &id, &content)?;
         let mut group = Chapter {
             id,
@@ -1131,7 +1131,7 @@ pub fn new_chapter(
     let title_for_log = title.clone();
     let chapter = with_book_lock(&book_path, || {
         let now = current_timestamp();
-        let id = Uuid::new_v4().to_string();
+        let id = Uuid::now_v7().to_string();
         let chapter = Chapter {
             id: id.clone(),
             title: title.clone(),
@@ -1153,7 +1153,7 @@ pub fn new_chapter(
         }
         save_meta(&book_path, &meta)?;
 
-        create_chapter_file(&book_path, &id, &title)?;
+        create_chapter_file(&book_path, &id)?;
         Ok(chapter)
     })?;
 
@@ -1179,7 +1179,7 @@ pub fn new_diary_entry(book_path: String, date: String, app_handle: tauri::AppHa
         }
 
         let now = current_timestamp();
-        let id = Uuid::new_v4().to_string();
+        let id = Uuid::now_v7().to_string();
         let chapter = Chapter {
             id: id.clone(),
             title: date.clone(),
@@ -1192,7 +1192,7 @@ pub fn new_diary_entry(book_path: String, date: String, app_handle: tauri::AppHa
         sort_diary_entries(&mut meta.chapters);
         save_meta(&book_path, &meta)?;
 
-        create_chapter_file(&book_path, &id, &date)?;
+        create_chapter_file(&book_path, &id)?;
         Ok(chapter)
     })?;
 
@@ -1204,6 +1204,31 @@ pub fn new_diary_entry(book_path: String, date: String, app_handle: tauri::AppHa
     );
 
     Ok(chapter)
+}
+
+/// 把非 v7 的章节 / 日记 id 一次性迁移为 UUID v7。
+/// `dry_run` 只返回变更计划，不落盘。
+#[tauri::command]
+pub fn migrate_chapter_ids(
+    book_path: String,
+    dry_run: bool,
+    app_handle: tauri::AppHandle,
+) -> Result<MigrationReport, String> {
+    let report = with_book_lock(&book_path, || {
+        crate::migration::migrate(&book_path, dry_run, current_timestamp())
+    })
+    .map_err(String::from)?;
+
+    if !dry_run {
+        crate::logger::log_book_event(
+            &app_handle,
+            "migrate_chapter_ids",
+            &format!("migrated {} chapter ids", report.items.len()),
+            &book_path,
+        );
+    }
+
+    Ok(report)
 }
 
 /// 重命名日记条目；只改 title，不动 date。正文首行是旧标题/旧日期时会同步。
@@ -1225,17 +1250,14 @@ pub fn rename_diary_entry(
             return Err(AppError::new("E_NOT_DIARY", "Book is not a diary"));
         }
 
-        let (old_title, old_date, chapter) = {
+        let chapter = {
             let chapter = crate::book_fs::find_chapter_mut(&mut meta.chapters, &chapter_id)
                 .ok_or_else(|| AppError::new("E_NOT_FOUND", "Diary entry not found"))?;
-            let old_title = chapter.title.clone();
-            let old_date = chapter.date.clone().unwrap_or_default();
             chapter.title = title.clone();
             chapter.updated_time = current_timestamp();
-            (old_title, old_date, chapter.clone())
+            chapter.clone()
         };
         save_meta(&book_path, &meta)?;
-        sync_entry_heading(&book_path, &chapter_id, &[&old_title, &old_date], &title)?;
         Ok(chapter)
     })?;
 
@@ -1264,21 +1286,19 @@ pub fn update_diary_date(
             return Err(AppError::new("E_NOT_DIARY", "Book is not a diary"));
         }
 
-        let (old_title, old_date, chapter) = {
+        let chapter = {
             let chapter = crate::book_fs::find_chapter_mut(&mut meta.chapters, &chapter_id)
                 .ok_or_else(|| AppError::new("E_NOT_FOUND", "Diary entry not found"))?;
-            let old_title = chapter.title.clone();
-            let old_date = chapter.date.clone().unwrap_or_default();
-            if old_title == old_date {
+            let uses_default_title = chapter.title == chapter.date.clone().unwrap_or_default();
+            if uses_default_title {
                 chapter.title = date.clone();
             }
             chapter.date = Some(date.clone());
             chapter.updated_time = current_timestamp();
-            (old_title, old_date, chapter.clone())
+            chapter.clone()
         };
         sort_diary_entries(&mut meta.chapters);
         save_meta(&book_path, &meta)?;
-        sync_entry_heading(&book_path, &chapter_id, &[&old_title, &old_date], &chapter.title)?;
         Ok(chapter)
     })?;
 

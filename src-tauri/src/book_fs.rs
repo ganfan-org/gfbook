@@ -127,8 +127,8 @@ pub fn write_chapter_file(book_path: &str, chapter_id: &str, content: &str) -> R
     fs::write(&file_path, content).map_err(|e| io_error(&format!("Failed to write {}", file_path.display()), e))
 }
 
-pub fn create_chapter_file(book_path: &str, chapter_id: &str, title: &str) -> Result<(), AppError> {
-    write_chapter_file(book_path, chapter_id, &format!("# {}\n", title))
+pub fn create_chapter_file(book_path: &str, chapter_id: &str) -> Result<(), AppError> {
+    write_chapter_file(book_path, chapter_id, "")
 }
 
 pub fn delete_chapter_file(book_path: &str, chapter_id: &str) -> Result<(), AppError> {
@@ -319,44 +319,6 @@ pub fn sort_diary_entries(chapters: &mut [Chapter]) {
     chapters.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.created_time.cmp(&b.created_time)));
 }
 
-/// 把正文首行的标题替换为新标题（仅当它等于候选值之一）。
-fn replace_leading_heading(content: &str, candidates: &[&str], new_title: &str) -> Option<String> {
-    let mut lines = content.lines();
-    let first = lines.next()?.trim_end();
-    if !candidates.iter().any(|c| first == format!("# {}", c)) {
-        return None;
-    }
-    let mut rest: Vec<&str> = lines.collect();
-    while rest.last().is_some_and(|line| line.trim().is_empty()) {
-        rest.pop();
-    }
-    let mut out = format!("# {}", new_title);
-    if !rest.is_empty() {
-        out.push('\n');
-        out.push_str(&rest.join("\n"));
-    }
-    out.push('\n');
-    Some(out)
-}
-
-/// 日记条目的标题已变化时，同步正文首行，避免正文与列表显示不一致。
-pub fn sync_entry_heading(
-    book_path: &str,
-    chapter_id: &str,
-    candidates: &[&str],
-    new_title: &str,
-) -> Result<(), AppError> {
-    let path = chapter_file_path(book_path, chapter_id);
-    let content = match fs::read_to_string(&path) {
-        Ok(content) => content,
-        Err(_) => return Ok(()),
-    };
-    if let Some(updated) = replace_leading_heading(&content, candidates, new_title) {
-        fs::write(&path, updated).map_err(|e| io_error(&format!("Failed to write {}", path.display()), e))?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -516,9 +478,10 @@ mod tests {
     }
 
     #[test]
-    fn replace_leading_heading_only_when_matching() {
-        let updated = replace_leading_heading("# Old\n\nBody\n", &["Old"], "New").unwrap();
-        assert_eq!(updated, "# New\n\nBody\n");
-        assert!(replace_leading_heading("# Other\nBody\n", &["Old"], "New").is_none());
+    fn create_chapter_file_starts_without_a_heading() {
+        let dir = tempfile::tempdir().unwrap();
+        let book_path = dir.path().to_string_lossy().to_string();
+        create_chapter_file(&book_path, "abc-123").unwrap();
+        assert_eq!(read_chapter_file(&book_path, "abc-123").unwrap(), "");
     }
 }

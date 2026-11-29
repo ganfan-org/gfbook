@@ -35,6 +35,7 @@ export type SaveStatus = 'saved' | 'saving' | 'dirty' | 'error'
 interface ChapterEditorProps {
   content: string
   bookPath: string
+  documentTitle: string
   onContentChange: (markdown: string) => void
   saveStatus: SaveStatus
   saveError: string | null
@@ -353,6 +354,7 @@ async function insertImage(
 
 interface EditorAreaProps {
   editor: ReturnType<typeof useEditor>
+  documentTitle: string
   tocOpen: boolean
   tocItems: { level: number; text: string; pos: number }[]
   scrollContainerRef: React.RefObject<HTMLDivElement | null>
@@ -360,6 +362,7 @@ interface EditorAreaProps {
 
 const EditorArea = memo(function EditorArea({
   editor,
+  documentTitle,
   tocOpen,
   tocItems,
   scrollContainerRef,
@@ -376,6 +379,30 @@ const EditorArea = memo(function EditorArea({
           overflow: 'auto',
         }}
       >
+        {documentTitle.trim() && (
+          <Box
+            sx={{
+              maxWidth: 'var(--editor-content-max-width, 720px)',
+              mx: 'auto',
+              px: 'var(--editor-horizontal-padding, 48px)',
+              pt: 2,
+            }}
+          >
+            <Typography
+              component="h1"
+              sx={{
+                fontSize: '2rem',
+                fontWeight: 700,
+                lineHeight: 1.25,
+                pb: '0.3em',
+                borderBottom: '1px solid',
+                borderColor: 'divider',
+              }}
+            >
+              {documentTitle}
+            </Typography>
+          </Box>
+        )}
         {editor ? (
           <EditorContent editor={editor} />
         ) : (
@@ -453,6 +480,7 @@ const EditorArea = memo(function EditorArea({
 export default function ChapterEditor({
   content,
   bookPath,
+  documentTitle,
   onContentChange,
   saveStatus,
   saveError,
@@ -677,9 +705,16 @@ export default function ChapterEditor({
     if (!editor || !tocOpen) return
     const update = () => {
       const items: { level: number; text: string; pos: number }[] = []
+      if (documentTitle.trim()) {
+        items.push({ level: 1, text: documentTitle, pos: 0 })
+      }
       editor.state.doc.descendants((node, pos) => {
         if (node.type.name === 'heading' && node.textContent)
-          items.push({ level: node.attrs.level, text: node.textContent, pos })
+          items.push({
+            level: Math.min(6, node.attrs.level + 1),
+            text: node.textContent,
+            pos,
+          })
       })
       setTocItems(items)
     }
@@ -688,7 +723,7 @@ export default function ChapterEditor({
     return () => {
       editor.off('update', update)
     }
-  }, [editor, tocOpen])
+  }, [editor, tocOpen, documentTitle])
 
   useEffect(() => {
     return () => {
@@ -835,6 +870,7 @@ export default function ChapterEditor({
       ) : (
         <EditorArea
           editor={editor}
+          documentTitle={documentTitle}
           tocOpen={tocOpen}
           tocItems={tocItems}
           scrollContainerRef={scrollContainerRef}

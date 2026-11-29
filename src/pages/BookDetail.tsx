@@ -1,4 +1,5 @@
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline'
+import FingerprintIcon from '@mui/icons-material/Fingerprint'
 import HomeIcon from '@mui/icons-material/Home'
 import SearchIcon from '@mui/icons-material/Search'
 import SettingsIcon from '@mui/icons-material/Settings'
@@ -23,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import BookSettingsDialog from '../components/BookSettingsDialog'
 import ChapterEditor from '../components/ChapterEditor'
 import type { SaveStatus } from '../components/ChapterEditor'
+import ChapterIdMigrationDialog from '../components/ChapterIdMigrationDialog'
 import ChapterTree from '../components/ChapterTree'
 import DiaryTimeline from '../components/DiaryTimeline'
 import ProblemsDialog from '../components/ProblemsDialog'
@@ -30,7 +32,7 @@ import SearchDialog from '../components/SearchDialog'
 import { useBook } from '../hooks/useBook'
 import { useBookActivity } from '../hooks/useBookActivity'
 import { useRepoState } from '../hooks/useRepoState'
-import type { BookIdentity, BookInfo, Chapter } from '../types'
+import type { BookIdentity, BookInfo, Chapter, MigrationReport } from '../types'
 import {
   attemptMerge,
   deleteBook,
@@ -111,6 +113,7 @@ export default function BookDetail({
   const [gitError, setGitError] = useState<string | null>(null)
   const [problemTotal, setProblemTotal] = useState(0)
   const [problemsOpen, setProblemsOpen] = useState(false)
+  const [migrationOpen, setMigrationOpen] = useState(false)
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved')
   const [saveError, setSaveError] = useState<string | null>(null)
   const saveRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -150,6 +153,25 @@ export default function BookDetail({
   useEffect(() => {
     void refreshProblemCount()
   }, [refreshProblemCount])
+
+  const handleMigrationApplied = useCallback(
+    async (report: MigrationReport) => {
+      const remapped = selectedChapterId
+        ? report.items.find((item) => item.old_id === selectedChapterId)
+        : undefined
+      await refreshMeta()
+      await refreshProblemCount()
+      scheduleRefresh()
+      if (remapped) await selectChapter(remapped.new_id)
+    },
+    [
+      selectedChapterId,
+      refreshMeta,
+      refreshProblemCount,
+      scheduleRefresh,
+      selectChapter,
+    ],
+  )
 
   const refreshIdentity = useCallback(async () => {
     setIdentityLoading(true)
@@ -677,6 +699,14 @@ export default function BookDetail({
             >
               <SearchIcon />
             </IconButton>
+            <IconButton
+              onClick={() => setMigrationOpen(true)}
+              size="small"
+              sx={{ flexShrink: 0 }}
+              title={t('migration.button')}
+            >
+              <FingerprintIcon />
+            </IconButton>
           </Box>
           <Divider />
           <Box sx={{ flex: 1, overflow: 'auto', p: 1 }}>
@@ -797,6 +827,7 @@ export default function BookDetail({
             key={selectedChapter.id}
             bookPath={bookPath}
             content={chapterContent}
+            documentTitle={selectedChapter.title}
             onContentChange={handleSaveContent}
             saveStatus={saveStatus}
             saveError={saveError}
@@ -928,6 +959,14 @@ export default function BookDetail({
           if (chapterId) selectChapter(chapterId)
           setProblemsOpen(false)
         }}
+      />
+
+      <ChapterIdMigrationDialog
+        open={migrationOpen}
+        bookPath={bookPath}
+        canApply={saveStatus === 'saved'}
+        onClose={() => setMigrationOpen(false)}
+        onApplied={handleMigrationApplied}
       />
 
       <Snackbar

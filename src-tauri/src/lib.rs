@@ -3,6 +3,7 @@ mod commands;
 mod diagnostics;
 mod error;
 mod logger;
+mod migration;
 mod models;
 mod repo;
 
@@ -31,6 +32,7 @@ pub fn run() {
             write_chapter,
             new_chapter,
             new_diary_entry,
+            migrate_chapter_ids,
             rename_diary_entry,
             update_diary_date,
             delete_chapter,

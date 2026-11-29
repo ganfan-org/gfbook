@@ -99,8 +99,6 @@ export default function ProblemsDialog({
         return t('problems.kinds.orphanFile', {
           file: problem.file ?? detail,
         })
-      case 'title_mismatch':
-        return t('problems.kinds.titleMismatch', { heading: detail })
       case 'empty_title':
         return t('problems.kinds.emptyTitle')
       case 'duplicate_title':
@@ -117,8 +115,6 @@ export default function ProblemsDialog({
         return t('problems.kinds.metaParse', { detail })
       case 'diary_date_missing':
         return t('problems.kinds.diaryDateMissing')
-      case 'diary_date_mismatch':
-        return t('problems.kinds.diaryDateMismatch', { detail })
       default:
         return problem.message
     }

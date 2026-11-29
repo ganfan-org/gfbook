@@ -105,20 +105,6 @@ fn scan_meta(book_path: &str, root: &Path, meta: BookMeta) -> BookProblems {
             continue;
         };
 
-        if let Some(heading) = first_heading(&content) {
-            if heading != entry.chapter.title.trim() {
-                let mut problem = make_problem(
-                    "title_mismatch",
-                    "warning",
-                    "Chapter title does not match the first heading",
-                );
-                problem.detail = Some(heading);
-                problem.file = Some(file.clone());
-                attach_chapter(&mut problem, entry.chapter);
-                problems.push(problem);
-            }
-        }
-
         for target in image_targets(&content) {
             if image_exists(root, &target) {
                 continue;
@@ -147,29 +133,10 @@ fn scan_meta(book_path: &str, root: &Path, meta: BookMeta) -> BookProblems {
 
     if meta.kind == BookKind::Diary {
         for chapter in &meta.chapters {
-            match chapter.date.as_deref() {
-                None => {
-                    let mut problem = make_problem("diary_date_missing", "error", "Diary entry is missing a date");
-                    attach_chapter(&mut problem, chapter);
-                    problems.push(problem);
-                }
-                Some(date) => {
-                    let id_date = chrono::NaiveDate::parse_from_str(&chapter.id, "%Y-%m-%d")
-                        .ok()
-                        .map(|parsed| parsed.format("%Y-%m-%d").to_string());
-                    let date_valid = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok();
-                    let mismatch = match &id_date {
-                        Some(id_date) => id_date != date,
-                        None => !date_valid,
-                    };
-                    if mismatch {
-                        let mut problem =
-                            make_problem("diary_date_mismatch", "error", "Diary entry date does not match its id");
-                        problem.detail = Some(format!("date={}, id={}", date, chapter.id));
-                        attach_chapter(&mut problem, chapter);
-                        problems.push(problem);
-                    }
-                }
+            if chapter.date.is_none() {
+                let mut problem = make_problem("diary_date_missing", "error", "Diary entry is missing a date");
+                attach_chapter(&mut problem, chapter);
+                problems.push(problem);
             }
         }
     }
@@ -211,22 +178,6 @@ fn attach_chapter(problem: &mut Problem, chapter: &Chapter) {
     if problem.file.is_none() {
         problem.file = Some(format!("{}/{}.md", CHAPTERS_DIR, chapter.id));
     }
-}
-
-fn first_heading(content: &str) -> Option<String> {
-    let line = content.lines().next()?.trim();
-    let hashes = line.chars().take_while(|ch| *ch == '#').count();
-    if !(1..=6).contains(&hashes) || line.len() <= hashes {
-        return None;
-    }
-    if !line[hashes..].starts_with(' ') {
-        return None;
-    }
-    let heading = line[hashes..].trim();
-    if heading.is_empty() {
-        return None;
-    }
-    Some(heading.trim_end_matches('#').trim().to_string())
 }
 
 fn image_targets(content: &str) -> Vec<String> {
@@ -425,7 +376,6 @@ mod tests {
         let kinds: Vec<&str> = result.problems.iter().map(|problem| problem.kind.as_str()).collect();
         for expected in [
             "schema_version",
-            "title_mismatch",
             "empty_title",
             "duplicate_title",
             "meta_missing_file",
@@ -438,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn detects_diary_date_problems_without_duplicate_titles() {
+    fn detects_missing_diary_date_without_duplicate_titles() {
         let dir = tempfile::tempdir().unwrap();
         let book_path = dir.path().to_string_lossy().to_string();
         let meta = BookMeta {
@@ -448,7 +398,7 @@ mod tests {
             created_time: 0,
             updated_time: 0,
             chapters: vec![
-                chapter("2026-01-02", "2026-01-02", Some("2026-01-03"), vec![]),
+                chapter("2026-01-02", "2026-01-02", None, vec![]),
                 chapter("2026-01-04", "2026-01-04", Some("2026-01-04"), vec![]),
                 chapter("5f0c2c4e", "Untitled", None, vec![]),
             ],
@@ -460,8 +410,8 @@ mod tests {
 
         let result = scan_book(&book_path);
         let kinds: Vec<&str> = result.problems.iter().map(|problem| problem.kind.as_str()).collect();
-        assert!(kinds.contains(&"diary_date_mismatch"));
         assert!(kinds.contains(&"diary_date_missing"));
+        assert!(!kinds.contains(&"diary_date_mismatch"));
         assert!(!kinds.contains(&"duplicate_title"));
     }
 

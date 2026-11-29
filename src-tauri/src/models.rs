@@ -170,6 +170,31 @@ pub struct RepoSummary {
     pub has_remote: bool,
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct MigrationItem {
+    pub old_id: String,
+    pub new_id: String,
+    pub title: String,
+    pub file: String,
+    /// 元数据里的原始 created_time（毫秒）。
+    pub created_time: u64,
+    /// 生成 UUID v7 实际使用的时间（毫秒）。
+    pub used_time: u64,
+    pub fallback_time: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct MigrationReport {
+    pub book_path: String,
+    pub dry_run: bool,
+    pub items: Vec<MigrationItem>,
+    /// created_time 缺失或异常、退回当前时间的旧 id。
+    pub fallback_ids: Vec<String>,
+    /// 文件缺失、本次无法迁移的旧 id。
+    pub skipped_missing_files: Vec<String>,
+    pub skipped_v7: usize,
+}
+
 /// 前后端版本握手信息。
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct BackendInfo {

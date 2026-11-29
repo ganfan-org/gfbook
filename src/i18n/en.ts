@@ -241,8 +241,6 @@ const en: typeof zh = {
     kinds: {
       metaMissingFile: 'Chapter is registered but its file is missing: {{file}}',
       orphanFile: 'Chapter file is not registered in metadata: {{file}}',
-      titleMismatch:
-        'First heading is “{{heading}}”, which differs from the chapter title',
       emptyTitle: 'Chapter title is empty',
       duplicateTitle: 'Duplicate title at the same level: {{title}}',
       missingImage: 'Referenced image is missing: {{path}}',
@@ -250,8 +248,27 @@ const en: typeof zh = {
       schemaVersion: 'Unknown schema_version: {{version}}',
       metaParse: 'Failed to parse gfbook.yaml: {{detail}}',
       diaryDateMissing: 'Diary entry is missing a date',
-      diaryDateMismatch: 'Diary entry date does not match its id: {{detail}}',
     },
+  },
+  migration: {
+    button: 'Migrate Chapter IDs',
+    title: 'Migrate Chapter IDs',
+    intro:
+      'Rewrite non-v7 chapter and diary IDs as UUID v7 using each entry’s original creation time. Content and dates are not changed.',
+    planSummary: '{{n}} entries will be migrated. Review the plan before writing to disk.',
+    empty: 'All chapter IDs are already UUID v7. Nothing to migrate.',
+    done: 'Migrated {{n}} entries. Content and dates are unchanged.',
+    skippedV7: 'Skipped {{n}} entries that are already UUID v7.',
+    fallbackTitle:
+      'These entries have missing or invalid creation times and will use the current time:',
+    fallbackBadge: 'invalid time, using current time',
+    missingTitle: 'These entries have no chapter file and will be skipped:',
+    created: 'Created {{time}}',
+    apply: 'Migrate',
+    applying: 'Migrating…',
+    retry: 'Rescan',
+    applyBlocked: 'Wait for the current edit to finish saving before migrating.',
+    error: 'Migration failed: {{reason}}',
   },
   toolbar: {
     paragraph: 'Paragraph',

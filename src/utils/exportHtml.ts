@@ -315,13 +315,15 @@ function htmlToExcerpt(html: string, limit = 120): string {
   return text.length > limit ? `${text.slice(0, limit)}…` : text
 }
 
-/** 日记正文常以 `# 日期` 开头，替换为格式化的日期标题，避免重复 */
-function stripLeadingTitle(html: string, title: string, date: string): string {
-  const match = html.match(/^\s*<h1[^>]*>([\s\S]*?)<\/h1>\s*/)
-  if (!match) return html
-  const text = match[1].replace(/<[^>]+>/g, '').trim()
-  if (text === title || text === date) return html.slice(match[0].length)
-  return html
+/** 元数据 title 是文档标题，正文标题整体下沉一级，避免出现两个同级 H1。 */
+function demoteHeadings(html: string): string {
+  return html.replace(
+    /<h([1-5])([^>]*)>([\s\S]*?)<\/h\1>/g,
+    (_match, level: string, attrs: string, inner: string) => {
+      const next = Number(level) + 1
+      return `<h${next}${attrs}>${inner}</h${next}>`
+    },
+  )
 }
 
 function toBase64(bytes: Uint8Array): string {
@@ -1210,11 +1212,7 @@ export async function exportBooksSite(options: {
       if (book.kind === 'diary' && chapter.date) {
         const customTitle =
           !!chapter.title && chapter.title !== chapter.date
-        const content = stripLeadingTitle(
-          chapter.html,
-          chapter.title,
-          chapter.date,
-        )
+        const content = demoteHeadings(chapter.html)
         body = customTitle
           ? `<h1 class="entry-title">${escapeHtml(
               chapter.title,
@@ -1231,13 +1229,9 @@ export async function exportBooksSite(options: {
                 : ''
             }\n${content}`
       } else {
-        body = chapter.html.trimStart().startsWith('<h1')
-          ? chapter.html
-          : `${
-              chapter.title
-                ? `<h1>${escapeHtml(chapter.title)}</h1>\n`
-                : ''
-            }${chapter.html}`
+        body = `${
+          chapter.title ? `<h1>${escapeHtml(chapter.title)}</h1>\n` : ''
+        }${demoteHeadings(chapter.html)}`
       }
       const entryTitle =
         book.kind === 'diary' && chapter.date
